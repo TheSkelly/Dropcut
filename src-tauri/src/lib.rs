@@ -9,10 +9,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dropcut_core::burn::{self, BurnSettings};
+use dropcut_core::download;
 use dropcut_core::captions::{self, CaptionSettings};
 use dropcut_core::media::{self, FfmpegPaths, MediaInfo};
 use dropcut_core::profanity::{self, ProfanitySettings};
+use dropcut_core::reframe::{self, UltraFace};
 use dropcut_core::render::{self, RenderSettings, VideoEffects};
+use dropcut_core::shorts::{self, ShortCandidate, ShortsSettings, Vertical};
 use dropcut_core::silence::{self, SilenceSettings};
 use dropcut_core::transcript::{self, TranscribeOptions, Transcript};
 use dropcut_core::zoom::{self, ZoomSegment, ZoomSettings};
@@ -43,6 +46,10 @@ fn ffmpeg_paths() -> FfmpegPaths {
     // Installers place the ffmpeg sidecars next to the app executable.
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
     FfmpegPaths::from_dir_or_path(exe_dir.as_deref())
+}
+
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
 fn models_dir(app: &AppHandle) -> CmdResult<PathBuf> {
@@ -81,6 +88,9 @@ struct AppInfo {
     version: &'static str,
     gpu_backend: &'static str,
     ffmpeg_ok: bool,
+    /// yt-dlp (for opening videos from a link) is installed.
+    ytdlp_ok: bool,
+    ytdlp_hint: &'static str,
     ffmpeg_path: String,
     models: Vec<ModelEntry>,
     default_model: &'static str,
@@ -107,6 +117,8 @@ fn app_info(app: AppHandle) -> CmdResult<AppInfo> {
         version: env!("CARGO_PKG_VERSION"),
         gpu_backend: gpu_backend(),
         ffmpeg_ok,
+        ytdlp_ok: download::find_ytdlp(exe_dir().as_deref()).is_some(),
+        ytdlp_hint: download::install_hint(),
         ffmpeg_path: paths.ffmpeg.display().to_string(),
         models: models::MODELS
             .iter()
@@ -301,6 +313,8 @@ struct Exported {
     srt: Option<PathBuf>,
     encoder: render::VideoEncoder,
     duration: f64,
+    /// Something worth telling the user (e.g. face tracking fell back to a fixed crop).
+    note: Option<String>,
 }
 
 #[tauri::command]
@@ -353,7 +367,211 @@ async fn export(app: AppHandle, state: State<'_, AppState>, req: ExportRequest) 
             None
         };
         emit(&a, "export", Some(1.0), "Done");
-        Ok(Exported { output: outcome.output, srt, encoder: outcome.encoder, duration: outcome.duration })
+        Ok(Exported { output: outcome.output, srt, encoder: outcome.encoder, duration: outcome.duration, note: None })
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- open from a link
+
+/// Download a video from a web link (via the user's yt-dlp) and return the file's path.
+#[tauri::command]
+async fn fetch_video(app: AppHandle, state: State<'_, AppState>, url: String) -> CmdResult<PathBuf> {
+    let url = download::validate_url(&url).map_err(err)?;
+    let ytdlp = download::find_ytdlp(exe_dir().as_deref())
+        .ok_or_else(|| format!("yt-dlp isn't installed. {}", download::install_hint()))?;
+    let dir = app.path().app_data_dir().map_err(err)?.join("downloads");
+    let cancel = reset_cancel(&state);
+    let a = app.clone();
+    emit(&app, "download", None, "Contacting the site");
+    blocking(move || {
+        let paths = ffmpeg_paths();
+        download::download(
+            &paths,
+            &ytdlp,
+            &url,
+            &dir,
+            |p| emit(&a, "download", Some(p), format!("Downloading {:.0}%", p * 100.0)),
+            Some(cancel),
+        )
+        .map_err(err)
+    })
+    .await
+}
+
+// ---------------------------------------------------------------- shorts
+
+#[derive(Deserialize)]
+struct FindShortsRequest {
+    words: Vec<transcript::Word>,
+    duration: f64,
+    #[serde(default)]
+    settings: ShortsSettings,
+    /// Anthropic API key. Without one, the offline heuristic is used.
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    llm_model: Option<String>,
+}
+
+#[derive(Serialize)]
+struct FoundShorts {
+    shorts: Vec<ShortCandidate>,
+    used_llm: bool,
+    /// Why the heuristic was used instead of Claude, when that happened.
+    note: Option<String>,
+}
+
+#[tauri::command]
+async fn find_shorts(req: FindShortsRequest) -> CmdResult<FoundShorts> {
+    if req.words.is_empty() {
+        return Err("Transcribe the video first; shorts are picked from the transcript.".into());
+    }
+    blocking(move || {
+        let key = req.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty());
+        let mut note = None;
+        if let Some(key) = key {
+            let model = req.llm_model.as_deref().unwrap_or("claude-sonnet-5-5");
+            match shorts::find_with_llm(&req.words, req.duration, &req.settings, key, model) {
+                Ok(found) if !found.is_empty() => return Ok(FoundShorts { shorts: found, used_llm: true, note: None }),
+                Ok(_) => note = Some("Claude returned no usable moments, so the offline picker was used.".to_string()),
+                Err(e) => note = Some(format!("Claude couldn't be used ({e}), so the offline picker was used.")),
+            }
+        }
+        let shorts = shorts::find_heuristic(&req.words, &req.settings);
+        if shorts.is_empty() && req.settings.brief().is_some() {
+            let hint = "No moments mention those words. Try other words, or add an Anthropic key so Claude can match by meaning.";
+            note = Some(match note {
+                Some(n) => format!("{n} {hint}"),
+                None => hint.to_string(),
+            });
+        }
+        Ok(FoundShorts { shorts, used_llm: false, note })
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct ExportShortRequest {
+    output: PathBuf,
+    pick: ShortCandidate,
+    words: Vec<transcript::Word>,
+    #[serde(default)]
+    render: RenderSettings,
+    #[serde(default)]
+    burn: BurnSettings,
+    #[serde(default)]
+    silence: SilenceSettings,
+    #[serde(default)]
+    profanity: ProfanitySettings,
+    /// Remove pauses inside the clip.
+    #[serde(default)]
+    tighten: bool,
+    /// 0 = left, 0.5 = centre, 1 = right.
+    #[serde(default = "centre")]
+    focus_x: f64,
+    /// Pan the crop to follow the speaker's face.
+    #[serde(default = "yes")]
+    follow_face: bool,
+    /// Show the clip's title at the top for the first few seconds.
+    #[serde(default = "yes")]
+    title_card: bool,
+    /// Stack two people in a split-screen when both are on camera.
+    #[serde(default = "yes")]
+    split_screen: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn centre() -> f64 {
+    0.5
+}
+
+#[tauri::command]
+async fn export_short(app: AppHandle, state: State<'_, AppState>, req: ExportShortRequest) -> CmdResult<Exported> {
+    let (source, levels) = {
+        let guard = state.loaded.lock().unwrap();
+        let l = guard.as_ref().ok_or("No file is open.")?;
+        (l.path.clone(), l.levels.clone())
+    };
+    if source == req.output {
+        return Err("Choose a different file name; exporting over the original isn't allowed.".into());
+    }
+    let cancel = reset_cancel(&state);
+    let fonts_dir = app.path().resource_dir().ok().map(|d| d.join("fonts"));
+    let a = app.clone();
+    blocking(move || {
+        let paths = ffmpeg_paths();
+        let info = media::probe(&paths, &source).map_err(err)?;
+        if !info.has_video {
+            return Err("Shorts need a video file.".into());
+        }
+        emit(&a, "export", Some(0.0), "Starting export");
+
+        let silences = if req.tighten { silence::detect_from_levels(&levels, &req.silence).silences } else { Vec::new() };
+        let mut timeline = shorts::clip_timeline(info.duration, &req.pick, &silences);
+        timeline.replace_kind(RegionKind::Profanity, profanity::find(&req.words, &req.profanity));
+
+        let mut vertical = Vertical { focus_x: req.focus_x.clamp(0.0, 1.0), ..Default::default() };
+        let mut note = None;
+        let mut split_layout = false;
+        if req.follow_face && info.width.unwrap_or(0) as f64 / info.height.unwrap_or(1).max(1) as f64 > 9.0 / 16.0 {
+            emit(&a, "export", None, "Looking for faces");
+            let frames = UltraFace::new().and_then(|mut det| {
+                reframe::detect_frames(&paths, &source, req.pick.start, req.pick.end, &mut det, 3.0, |p| {
+                    emit(&a, "export", Some(p), format!("Looking for faces {:.0}%", p * 100.0))
+                })
+            });
+            match frames {
+                Ok(frames) => {
+                    let plan = reframe::plan_reframe(&frames, &timeline, req.split_screen);
+                    split_layout = plan.layout == reframe::Layout::Split;
+                    if plan.layout == reframe::Layout::Fixed {
+                        note = Some("No steady face was found, so the crop position setting was used.".to_string());
+                    }
+                    vertical.apply(&plan);
+                }
+                Err(e) => note = Some(format!("Face tracking failed ({e}); the crop position setting was used.")),
+            }
+        }
+
+        let cues = captions::build_cues(&req.words, &timeline, &shorts::caption_settings());
+        let mut effects = VideoEffects { zoom_focus_y: 0.4, vertical: Some(vertical), ..Default::default() };
+        if req.burn.enabled {
+            let mut burn_settings = req.burn.clone();
+            if split_layout {
+                // Captions on the seam between the two people, not over a face.
+                burn_settings.position = burn::CaptionPosition::Center;
+            }
+            // A title card would sit on the top person's head in a split-screen, so skip it there.
+            let card = if req.title_card && !split_layout { shorts::title_card(&req.pick, timeline.output_duration()) } else { None };
+            effects.subtitles = Some(burn::to_ass_with_title(&cues, &burn_settings, shorts::OUT_W, shorts::OUT_H, card.as_ref()));
+            effects.fonts_dir = fonts_dir.filter(|d| d.is_dir());
+        }
+        let outcome = render::render(
+            &paths,
+            &info,
+            &timeline,
+            &req.output,
+            &req.render,
+            &effects,
+            |p| emit(&a, "export", Some(p), format!("Exporting short {:.0}%", p * 100.0)),
+            Some(cancel),
+        )
+        .map_err(err)?;
+        // Record caption + hashtags for the scheduler hand-off; never fail the export over it.
+        if let Some(dir) = outcome.output.parent() {
+            let file = outcome.output.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let src_name = source.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let entry = dropcut_core::publish::entry_for(&file, &req.pick, &req.words, outcome.duration);
+            if let Err(e) = dropcut_core::publish::record(dir, &src_name, entry) {
+                note.get_or_insert_with(|| format!("Couldn't update {} ({e}).", dropcut_core::publish::MANIFEST_FILE));
+            }
+        }
+        emit(&a, "export", Some(1.0), "Done");
+        Ok(Exported { output: outcome.output, srt: None, encoder: outcome.encoder, duration: outcome.duration, note })
     })
     .await
 }
@@ -398,6 +616,9 @@ pub fn run() {
             transcribe,
             find_profanity,
             export,
+            fetch_video,
+            find_shorts,
+            export_short,
             preview_captions,
             preview_zoom,
             reveal,

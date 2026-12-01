@@ -129,9 +129,35 @@ export interface AppInfo {
   version: string;
   gpu_backend: string;
   ffmpeg_ok: boolean;
+  ytdlp_ok: boolean;
+  ytdlp_hint: string;
   ffmpeg_path: string;
   models: ModelEntry[];
   default_model: string;
+}
+
+export interface ShortCandidate {
+  start: number;
+  end: number;
+  title: string;
+  hook: string;
+  score: number;
+  /** "llm" or "heuristic" */
+  source: string;
+}
+
+export interface ShortsSettings {
+  count: number;
+  min_seconds: number;
+  max_seconds: number;
+  /** Optional plain-words request, e.g. "every time pricing comes up". */
+  prompt: string;
+}
+
+export interface FoundShorts {
+  shorts: ShortCandidate[];
+  used_llm: boolean;
+  note: string | null;
 }
 
 export interface Progress {

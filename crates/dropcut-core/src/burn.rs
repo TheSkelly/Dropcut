@@ -79,8 +79,22 @@ fn escape(text: &str) -> String {
     text.replace('\\', "\u{29F5}").replace('{', "(").replace('}', ")").replace('\n', " ")
 }
 
+/// A title shown at the top of the frame for the first seconds of a short
+/// (the "hook" overlay). Times are on the output timeline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TitleCard {
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+}
+
 /// Build a complete ASS script for `cues` on a `width`x`height` video.
 pub fn to_ass(cues: &[Cue], settings: &BurnSettings, width: u32, height: u32) -> String {
+    to_ass_with_title(cues, settings, width, height, None)
+}
+
+/// Like [`to_ass`], plus an optional title card at the top of the frame.
+pub fn to_ass_with_title(cues: &[Cue], settings: &BurnSettings, width: u32, height: u32, title: Option<&TitleCard>) -> String {
     let (w, h) = (width.max(2) as f64, height.max(2) as f64);
     // Size against the shorter side so vertical and horizontal video match.
     let base = w.min(h);
@@ -104,11 +118,18 @@ pub fn to_ass(cues: &[Cue], settings: &BurnSettings, width: u32, height: u32) ->
         "[Script Info]\nScriptType: v4.00+\nPlayResX: {w}\nPlayResY: {h}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n\
          [V4+ Styles]\n\
          Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-         Style: Default,{FONT_FAMILY},{font_size},{primary},{secondary},&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{outline},{shadow},{alignment},{margin_h},{margin_h},{margin_v},1\n\n\
+         Style: Default,{FONT_FAMILY},{font_size},{primary},{secondary},&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{outline},{shadow},{alignment},{margin_h},{margin_h},{margin_v},1\n\
+         Style: Title,{FONT_FAMILY},{title_size},&H00FFFFFF,&H00FFFFFF,&H00262626,&H00000000,-1,0,0,0,100,100,0,0,3,{title_pad},0,8,{title_margin_h},{title_margin_h},{title_margin_v},1\n\n\
          [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
         w = w as u32,
         h = h as u32,
         margin_v = margin_v.round(),
+        title_size = (base * 0.062).round(),
+        // BorderStyle 3 draws an opaque box in OutlineColour (translucent boxes double up where wrapped lines overlap); Outline is its padding.
+        title_pad = (base * 0.022).round(),
+        title_margin_h = (w * 0.10).round(),
+        // Below the top status-bar area that TikTok / Reels / Shorts cover.
+        title_margin_v = (h * 0.11).round(),
     );
 
     let line = |out: &mut String, start: f64, end: f64, text: &str| {
@@ -116,6 +137,18 @@ pub fn to_ass(cues: &[Cue], settings: &BurnSettings, width: u32, height: u32) ->
             out.push_str(&format!("Dialogue: 0,{},{},Default,,0,0,0,,{}\n", ass_time(start), ass_time(end), text));
         }
     };
+
+    if let Some(card) = title {
+        let text = escape(card.text.trim());
+        if !text.is_empty() && card.end > card.start {
+            out.push_str(&format!(
+                "Dialogue: 1,{},{},Title,,0,0,0,,{{\\fad(200,300)}}{}\n",
+                ass_time(card.start),
+                ass_time(card.end),
+                text
+            ));
+        }
+    }
 
     for cue in cues {
         let words: Vec<String> = cue
@@ -191,6 +224,33 @@ mod tests {
         assert_eq!(ass_color("#FFD23F"), "&H003FD2FF");
         assert_eq!(ass_color("nope"), "&H003FD2FF");
         assert_eq!(ass_time(3661.256), "1:01:01.26");
+    }
+
+    #[test]
+    fn title_card_is_a_top_centred_boxed_event_above_the_captions() {
+        let s = BurnSettings { enabled: true, ..Default::default() };
+        let card = TitleCard { text: "Why people quit".into(), start: 0.3, end: 3.3 };
+        let ass = to_ass_with_title(&[cue()], &s, 1080, 1920, Some(&card));
+        let style = ass.lines().find(|l| l.starts_with("Style: Title,")).expect("title style");
+        // BorderStyle 3 (box), alignment 8 (top centre).
+        assert!(style.contains(",0,0,3,") && style.contains(",0,8,"), "{style}");
+        let ev = ass.lines().find(|l| l.contains(",Title,,")).expect("title event");
+        assert!(ev.starts_with("Dialogue: 1,0:00:00.30,0:00:03.30,Title"), "{ev}");
+        assert!(ev.contains("{\\fad(200,300)}Why people quit"), "{ev}");
+        // Captions are unchanged by the card.
+        assert_eq!(ass.lines().filter(|l| l.starts_with("Dialogue: 0,")).count(), 2);
+    }
+
+    #[test]
+    fn no_card_means_no_title_event_and_hostile_text_is_escaped() {
+        let s = BurnSettings { enabled: true, ..Default::default() };
+        assert!(!to_ass(&[cue()], &s, 1080, 1920).contains(",Title,,"));
+        let bad = TitleCard { text: "{\\an9}evil\nline".into(), start: 0.0, end: 2.0 };
+        let ass = to_ass_with_title(&[], &s, 1080, 1920, Some(&bad));
+        let ev = ass.lines().find(|l| l.contains(",Title,,")).unwrap();
+        assert!(!ev.contains("{\\an9}") && !ev.contains('\n'), "{ev}");
+        let empty = TitleCard { text: "  ".into(), start: 0.0, end: 2.0 };
+        assert!(!to_ass_with_title(&[], &s, 1080, 1920, Some(&empty)).contains(",Title,,"));
     }
 
     #[test]

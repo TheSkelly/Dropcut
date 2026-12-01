@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fileName, inTauri, mediaUrl, onProgress, pickMedia, pickOutput, type Exported } from "./api";
 import { Player, type PlayerHandle } from "./components/Player";
+import { ShortsPanel } from "./components/ShortsPanel";
 import { TranscriptView } from "./components/TranscriptView";
 import { Waveform } from "./components/Waveform";
 import {
@@ -81,9 +82,11 @@ export default function App() {
   const [busy, setBusy] = useState<Progress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exported, setExported] = useState<Exported | null>(null);
+  const [shortsDone, setShortsDone] = useState<{ folder: string; n: number; sample: string; notes: string[] } | null>(null);
   const [previewEdits, setPreviewEdits] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [dragOver, setDragOver] = useState(false);
+  const [link, setLink] = useState("");
   const player = useRef<PlayerHandle>(null);
 
   const words = useMemo(() => transcript?.words ?? [], [transcript]);
@@ -258,6 +261,16 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeline, words, zoomKey, captionKey, info]);
 
+  const openLink = async () => {
+    const url = link.trim();
+    if (!url) return;
+    const path = await run("download", "Contacting the site", () => api.fetchVideo(url));
+    if (path) {
+      setLink("");
+      await openPath(path);
+    }
+  };
+
   // ------------------------------------------------------------ export
 
   const doExport = async () => {
@@ -371,6 +384,25 @@ export default function App() {
         </div>
       )}
 
+      {shortsDone && (
+        <div className="banner ok">
+          <span>
+            Exported <b>{shortsDone.n}</b> vertical short{shortsDone.n === 1 ? "" : "s"} to <b>{shortsDone.folder}</b>.
+            {shortsDone.notes.map((n) => (
+              <small key={n} className="muted" style={{ display: "block" }}>
+                {n}
+              </small>
+            ))}
+          </span>
+          <button className="ghost" onClick={() => api.reveal(shortsDone.sample)}>
+            Show in folder
+          </button>
+          <button className="ghost" onClick={() => setShortsDone(null)}>
+            Close
+          </button>
+        </div>
+      )}
+
       {!info ? (
         <main className="welcome">
           <div className="dropzone" onClick={() => void pickMedia().then((p) => { if (p) void openPath(p); })}>
@@ -384,6 +416,29 @@ export default function App() {
               <li>Transcribes on your own computer and makes captions you can edit</li>
               <li>Mutes or bleeps swear words</li>
             </ul>
+          </div>
+          <div className="link-open">
+            <div className="link-row">
+              <input
+                type="url"
+                value={link}
+                placeholder="Or paste a video link (https://...)"
+                disabled={!!busy}
+                onChange={(e) => setLink(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void openLink();
+                }}
+              />
+              <button className="primary" disabled={!!busy || !link.trim() || (appInfo ? !appInfo.ytdlp_ok : false)} onClick={openLink}>
+                Get video
+              </button>
+            </div>
+            {appInfo && !appInfo.ytdlp_ok && (
+              <small className="muted">
+                Links need the free yt-dlp tool. {appInfo.ytdlp_hint}, then restart DropCut.
+              </small>
+            )}
+            <small className="muted">Only use videos you own or have permission to use.</small>
           </div>
           {appInfo && (
             <p className="muted small">
@@ -754,6 +809,18 @@ export default function App() {
                 </ul>
               )}
             </section>
+
+            {info && (
+              <ShortsPanel
+                info={info}
+                words={words}
+                settings={settings}
+                busy={!!busy}
+                run={run}
+                onSeek={seek}
+                onDone={(folder, n, sample, notes) => setShortsDone({ folder, n, sample, notes })}
+              />
+            )}
 
             <section className="panel">
               <div className="panel-head">
