@@ -46,12 +46,22 @@ once in Terminal: `xattr -cr /Applications/DropCut.app`.
 8. **Shorts (optional).** Open the **Shorts** panel after transcribing. It finds
    the best 20 to 75 second moments (strong hook, complete thought), you tick
    the ones you like, and it exports each as a 1080x1920 vertical video with
-   burned-in captions and pauses tightened. The 9:16 frame follows the speaker's face
-   (*Follow the speaker's face*, on by default); if no steady face is found it
-   falls back to *Crop position*. Moments are chosen by a free offline
-   scorer, or by Claude if you paste an Anthropic API key (only the transcript
-   text is sent). Command line: `dropcut shorts input.mp4 -o shorts/ --count 5`
-   (`--no-follow` for a fixed crop; set `ANTHROPIC_API_KEY` to use Claude; `--list` previews the picks).
+   burned-in captions, a title card for the first 3 seconds, and pauses tightened.
+   - **Tell it what you want.** Type a request such as "every time pricing comes
+     up". Claude matches by meaning; without a key, only moments that use those
+     words are found, and each clip opens on a matching sentence.
+   - **Moments are chosen** by a free offline scorer, or by Claude if you paste an
+     Anthropic API key (only the transcript text is sent).
+   - **Framing.** The 9:16 frame follows the speaker's face. When two people are
+     on camera it stacks them top and bottom, each followed in their own half,
+     with captions on the seam (the title card is skipped there so it never
+     covers a face). With no steady face it uses *Crop position*.
+   - **Open from a link.** Paste a video link on the start screen. This needs the
+     free `yt-dlp` tool (`brew install yt-dlp` on Mac, `winget install yt-dlp.yt-dlp`
+     on Windows). Only use videos you own or have permission to use.
+   - **Command line:** `dropcut shorts input.mp4 -o shorts/ --count 5` (input may be
+     a link). Options: `--prompt`, `--no-follow`, `--no-split`, `--no-title`,
+     `--list` to preview picks. Set `ANTHROPIC_API_KEY` to use Claude.
    **Scheduling with Metricool.** Every exported short is also recorded in
    `dropcut-publish.json` in the same folder: a ready caption (the opening line
    plus hashtags taken from what was said), the length, and where it came from.
@@ -70,7 +80,7 @@ Your settings are remembered between sessions.
 |---|---|---|
 | 1 | Silence removal, transcription + editable captions, profanity filter, installers | **Done** |
 | 2 | Animated burned-in captions (4 styles), auto zoom / punch-ins | **Done** |
-| 3 | Viral short finder with face-following 9:16 reframe | **Done** |
+| 3 | Viral short finder: prompt-based picking, face-following reframe, two-person split-screen, title cards, link input | **Done** |
 | 3b | Bad-take (repeat) removal, chapters, B-roll from Pexels | Planned |
 | 4 | Podcast mode: multi-track speaker detection and automatic camera switching | Planned |
 | + | Premiere / Resolve XML export so edits stay editable | Planned |

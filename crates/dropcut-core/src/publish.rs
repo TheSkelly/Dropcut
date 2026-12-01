@@ -47,6 +47,11 @@ const STOP: &[&str] = &[
     "right", "since", "some", "than", "that", "their", "them", "then", "there", "these", "they", "thing", "things",
     "this", "those", "very", "want", "were", "what", "when", "where", "which", "while", "will", "with", "would",
     "your", "youre", "gonna", "know", "think", "going", "yeah", "okay", "well", "kind", "sort", "lot", "got",
+    // Counting and time words make poor hashtags.
+    "first", "second", "third", "fourth", "fifth", "sixth", "last", "next", "once", "twice", "three", "four",
+    "five", "seven", "eight", "nine", "ten", "hundred", "thousand", "many", "every", "each", "year", "years",
+    "month", "months", "week", "weeks", "today", "tomorrow", "yesterday", "time", "times", "anyway", "actually",
+    "everything", "something", "anything", "nothing", "people", "someone", "everyone", "better", "best",
 ];
 
 /// Up to `n` hashtags from the most repeated meaningful words in `words`.
@@ -134,6 +139,17 @@ mod tests {
         assert_eq!(hashtags(&words, 3), vec!["#training", "#consistency", "#beats"]);
         assert!(hashtags(&words, 0).is_empty());
         assert!(hashtags(&[], 3).is_empty());
+    }
+
+    #[test]
+    fn hashtags_skip_ordinals_counts_and_time_words() {
+        let text = "The third mistake in the first year: three founders ignored pricing. Pricing mistakes cost many months.";
+        let words: Vec<Word> = text.split_whitespace().enumerate().map(|(i, t)| w(t, i as f64)).collect();
+        let tags = hashtags(&words, 4);
+        assert_eq!(tags[0], "#pricing");
+        for bad in ["#third", "#first", "#year", "#three", "#many", "#months"] {
+            assert!(!tags.contains(&bad.to_string()), "{bad} in {tags:?}");
+        }
     }
 
     #[test]
