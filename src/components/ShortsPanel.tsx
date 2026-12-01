@@ -27,6 +27,7 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
   const [maxLen, setMaxLen] = useState(75);
   const [focusX, setFocusX] = useState(0.5);
   const [follow, setFollow] = useState(true);
+  const [brief, setBrief] = useState("");
   const [tighten, setTighten] = useState(true);
   const [apiKey, setApiKey] = useState("");
   const [remember, setRemember] = useState(false);
@@ -70,7 +71,7 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
       api.findShorts({
         words,
         duration: info.duration,
-        settings: { count, min_seconds: minLen, max_seconds: Math.max(maxLen, minLen + 5) },
+        settings: { count, min_seconds: minLen, max_seconds: Math.max(maxLen, minLen + 5), prompt: brief.trim() },
         api_key: apiKey.trim() || null,
         llm_model: null,
       }),
@@ -127,6 +128,19 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
       {!noVideo && noWords && <p className="muted">Transcribe the video first; moments are picked from what is said.</p>}
       {!noVideo && !noWords && (
         <>
+          <label className="row stacked">
+            <span>What do you want? (optional)</span>
+            <input
+              type="text"
+              maxLength={500}
+              value={brief}
+              placeholder='e.g. "every time pricing comes up"'
+              onChange={(e) => setBrief(e.target.value)}
+            />
+            <small className="muted">
+              Claude matches by meaning. Without a key, only moments that use those words are found.
+            </small>
+          </label>
           <label className="row">
             <span>Clips</span>
             <input type="number" min={1} max={20} value={count} onChange={(e) => setCount(Math.max(1, Math.min(20, Number(e.target.value) || 1)))} />

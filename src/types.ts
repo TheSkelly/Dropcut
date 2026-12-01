@@ -148,6 +148,8 @@ export interface ShortsSettings {
   count: number;
   min_seconds: number;
   max_seconds: number;
+  /** Optional plain-words request, e.g. "every time pricing comes up". */
+  prompt: string;
 }
 
 export interface FoundShorts {

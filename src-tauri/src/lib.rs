@@ -401,7 +401,15 @@ async fn find_shorts(req: FindShortsRequest) -> CmdResult<FoundShorts> {
                 Err(e) => note = Some(format!("Claude couldn't be used ({e}), so the offline picker was used.")),
             }
         }
-        Ok(FoundShorts { shorts: shorts::find_heuristic(&req.words, &req.settings), used_llm: false, note })
+        let shorts = shorts::find_heuristic(&req.words, &req.settings);
+        if shorts.is_empty() && req.settings.brief().is_some() {
+            let hint = "No moments mention those words. Try other words, or add an Anthropic key so Claude can match by meaning.";
+            note = Some(match note {
+                Some(n) => format!("{n} {hint}"),
+                None => hint.to_string(),
+            });
+        }
+        Ok(FoundShorts { shorts, used_llm: false, note })
     })
     .await
 }

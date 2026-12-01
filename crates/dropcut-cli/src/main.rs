@@ -49,6 +49,7 @@ SHORTS OPTIONS (dropcut shorts):
   --count <n>              How many clips (default 5)
   --min-len <secs>         Shortest clip (default 20)
   --max-len <secs>         Longest clip (default 75)
+  --prompt <text>          What you want, e.g. 'every time pricing comes up' (Claude, or keyword match offline)
   --words <words.json>     Reuse a transcript from `dropcut transcribe` (skips speech recognition)
   --focus-x <0..1>         Crop position when no face is found (default 0.5 = centre)
   --no-follow              Don't follow the speaker's face; use a fixed crop
@@ -119,6 +120,7 @@ fn parse_args() -> Result<Args, String> {
             "--count" => a.shorts.count = num(value(&arg)?, &arg)? as usize,
             "--min-len" => a.shorts.min_seconds = num(value(&arg)?, &arg)?,
             "--max-len" => a.shorts.max_seconds = num(value(&arg)?, &arg)?,
+            "--prompt" => a.shorts.prompt = value(&arg)?,
             "--words" => a.words_file = Some(value(&arg)?.into()),
             "--focus-x" => a.focus_x = num(value(&arg)?, &arg)?.clamp(0.0, 1.0),
             "--llm-model" => a.llm_model = Some(value(&arg)?),
@@ -262,7 +264,11 @@ fn run_shorts(a: &Args, paths: &FfmpegPaths) -> Result<(), String> {
     };
     let picks = pick_shorts(&transcript.words, info.duration, a);
     if picks.is_empty() {
-        return Err("no suitable moments found (try a longer video or a lower --min-len)".into());
+        return Err(if a.shorts.brief().is_some() {
+            "no moments match that request. Try other words, or set ANTHROPIC_API_KEY so Claude can match by meaning".into()
+        } else {
+            "no suitable moments found (try a longer video or a lower --min-len)".into()
+        });
     }
     for (i, c) in picks.iter().enumerate() {
         eprintln!("  {:>2}. {:>6.1}s to {:>6.1}s  score {:>3}  {}", i + 1, c.start, c.end, c.score, c.title);
