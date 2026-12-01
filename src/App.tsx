@@ -86,6 +86,7 @@ export default function App() {
   const [previewEdits, setPreviewEdits] = useState(true);
   const [currentTime, setCurrentTime] = useState(0);
   const [dragOver, setDragOver] = useState(false);
+  const [link, setLink] = useState("");
   const player = useRef<PlayerHandle>(null);
 
   const words = useMemo(() => transcript?.words ?? [], [transcript]);
@@ -260,6 +261,16 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [timeline, words, zoomKey, captionKey, info]);
 
+  const openLink = async () => {
+    const url = link.trim();
+    if (!url) return;
+    const path = await run("download", "Contacting the site", () => api.fetchVideo(url));
+    if (path) {
+      setLink("");
+      await openPath(path);
+    }
+  };
+
   // ------------------------------------------------------------ export
 
   const doExport = async () => {
@@ -405,6 +416,29 @@ export default function App() {
               <li>Transcribes on your own computer and makes captions you can edit</li>
               <li>Mutes or bleeps swear words</li>
             </ul>
+          </div>
+          <div className="link-open">
+            <div className="link-row">
+              <input
+                type="url"
+                value={link}
+                placeholder="Or paste a video link (https://...)"
+                disabled={!!busy}
+                onChange={(e) => setLink(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void openLink();
+                }}
+              />
+              <button className="primary" disabled={!!busy || !link.trim() || (appInfo ? !appInfo.ytdlp_ok : false)} onClick={openLink}>
+                Get video
+              </button>
+            </div>
+            {appInfo && !appInfo.ytdlp_ok && (
+              <small className="muted">
+                Links need the free yt-dlp tool. {appInfo.ytdlp_hint}, then restart DropCut.
+              </small>
+            )}
+            <small className="muted">Only use videos you own or have permission to use.</small>
           </div>
           {appInfo && (
             <p className="muted small">

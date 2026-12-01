@@ -129,6 +129,8 @@ export interface AppInfo {
   version: string;
   gpu_backend: string;
   ffmpeg_ok: boolean;
+  ytdlp_ok: boolean;
+  ytdlp_hint: string;
   ffmpeg_path: string;
   models: ModelEntry[];
   default_model: string;

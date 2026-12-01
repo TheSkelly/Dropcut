@@ -69,6 +69,7 @@ export const api = {
     burn: BurnSettings;
     zoom: ZoomSettings;
   }) => invoke<Exported>("export", { req }),
+  fetchVideo: (url: string) => invoke<string>("fetch_video", { url }),
   findShorts: (req: {
     words: Word[];
     duration: number;

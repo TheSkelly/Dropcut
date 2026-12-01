@@ -23,6 +23,7 @@ USAGE:
   dropcut analyze <input> [options]           Show what would be cut (JSON)
   dropcut transcribe <input> [-o words.json]  Word-level transcript
   dropcut shorts <input> -o <folder> [opts]   Find the best moments and export vertical clips
+  dropcut fetch <link> [-o folder]            Download a video from a link (needs yt-dlp installed)
   dropcut models                              List speech models
   dropcut download <model>                    Download a speech model
 
@@ -45,7 +46,7 @@ OPTIONS:
   --fonts <dir>            Caption font folder (default: next to dropcut)
   --zoom [amount]          Automatic punch-in zooms (default 1.15)
 
-SHORTS OPTIONS (dropcut shorts):
+SHORTS OPTIONS (dropcut shorts; <input> may be a web link):
   --count <n>              How many clips (default 5)
   --min-len <secs>         Shortest clip (default 20)
   --max-len <secs>         Longest clip (default 75)
@@ -243,8 +244,33 @@ fn pick_shorts(words: &[transcript::Word], duration: f64, a: &Args) -> Vec<Short
     shorts::find_heuristic(words, &a.shorts)
 }
 
+/// If `input` is a web link, download it into `dest` with yt-dlp and return the file.
+fn fetch_if_url(input: &Path, dest: &Path, paths: &FfmpegPaths) -> Result<PathBuf, String> {
+    let link = input.to_string_lossy().to_string();
+    if !(link.starts_with("http://") || link.starts_with("https://")) {
+        return Ok(input.to_path_buf());
+    }
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    let ytdlp = dropcut_core::download::find_ytdlp(exe_dir.as_deref())
+        .ok_or_else(|| format!("yt-dlp isn't installed. {}", dropcut_core::download::install_hint()))?;
+    eprintln!("Downloading {link} (only use videos you own or have permission to use) ...");
+    let file = dropcut_core::download::download(paths, &ytdlp, &link, dest, |p| eprint!("\r  downloading {:>3.0}%", p * 100.0), None)
+        .map_err(|e| e.to_string())?;
+    eprintln!("\nSaved {}", file.display());
+    Ok(file)
+}
+
 fn run_shorts(a: &Args, paths: &FfmpegPaths) -> Result<(), String> {
     let input = a.input.clone().ok_or("missing input file")?;
+    // A downloaded source goes beside the clips folder (not inside it, which may be synced).
+    let source_dir = match &a.output {
+        Some(o) => {
+            let name = o.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "shorts".into());
+            o.with_file_name(format!("{name}-source"))
+        }
+        None => std::env::temp_dir().join("dropcut-downloads"),
+    };
+    let input = fetch_if_url(&input, &source_dir, paths)?;
     let info = media::probe(paths, &input).map_err(|e| e.to_string())?;
     if !info.has_video || !info.has_audio {
         return Err("shorts need a file with both video and audio".into());
@@ -370,6 +396,16 @@ fn run(a: Args) -> Result<(), String> {
             download_model(&id)
         }
         "shorts" => run_shorts(&a, &paths),
+        "fetch" => {
+            let link = a.input.clone().ok_or("missing link")?;
+            let dest = a.output.clone().unwrap_or_else(|| PathBuf::from("."));
+            if !(link.to_string_lossy().starts_with("http://") || link.to_string_lossy().starts_with("https://")) {
+                return Err("fetch needs a web link starting with https://".into());
+            }
+            let file = fetch_if_url(&link, &dest, &paths)?;
+            println!("{}", file.display());
+            Ok(())
+        }
         "analyze" | "transcribe" | "cut" => {
             let input = a.input.clone().ok_or("missing input file")?;
             let info = media::probe(&paths, &input).map_err(|e| e.to_string())?;

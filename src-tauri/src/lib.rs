@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dropcut_core::burn::{self, BurnSettings};
+use dropcut_core::download;
 use dropcut_core::captions::{self, CaptionSettings};
 use dropcut_core::media::{self, FfmpegPaths, MediaInfo};
 use dropcut_core::profanity::{self, ProfanitySettings};
@@ -47,6 +48,10 @@ fn ffmpeg_paths() -> FfmpegPaths {
     FfmpegPaths::from_dir_or_path(exe_dir.as_deref())
 }
 
+fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
 fn models_dir(app: &AppHandle) -> CmdResult<PathBuf> {
     Ok(app.path().app_data_dir().map_err(err)?.join("models"))
 }
@@ -83,6 +88,9 @@ struct AppInfo {
     version: &'static str,
     gpu_backend: &'static str,
     ffmpeg_ok: bool,
+    /// yt-dlp (for opening videos from a link) is installed.
+    ytdlp_ok: bool,
+    ytdlp_hint: &'static str,
     ffmpeg_path: String,
     models: Vec<ModelEntry>,
     default_model: &'static str,
@@ -109,6 +117,8 @@ fn app_info(app: AppHandle) -> CmdResult<AppInfo> {
         version: env!("CARGO_PKG_VERSION"),
         gpu_backend: gpu_backend(),
         ffmpeg_ok,
+        ytdlp_ok: download::find_ytdlp(exe_dir().as_deref()).is_some(),
+        ytdlp_hint: download::install_hint(),
         ffmpeg_path: paths.ffmpeg.display().to_string(),
         models: models::MODELS
             .iter()
@@ -362,6 +372,33 @@ async fn export(app: AppHandle, state: State<'_, AppState>, req: ExportRequest) 
     .await
 }
 
+// ---------------------------------------------------------------- open from a link
+
+/// Download a video from a web link (via the user's yt-dlp) and return the file's path.
+#[tauri::command]
+async fn fetch_video(app: AppHandle, state: State<'_, AppState>, url: String) -> CmdResult<PathBuf> {
+    let url = download::validate_url(&url).map_err(err)?;
+    let ytdlp = download::find_ytdlp(exe_dir().as_deref())
+        .ok_or_else(|| format!("yt-dlp isn't installed. {}", download::install_hint()))?;
+    let dir = app.path().app_data_dir().map_err(err)?.join("downloads");
+    let cancel = reset_cancel(&state);
+    let a = app.clone();
+    emit(&app, "download", None, "Contacting the site");
+    blocking(move || {
+        let paths = ffmpeg_paths();
+        download::download(
+            &paths,
+            &ytdlp,
+            &url,
+            &dir,
+            |p| emit(&a, "download", Some(p), format!("Downloading {:.0}%", p * 100.0)),
+            Some(cancel),
+        )
+        .map_err(err)
+    })
+    .await
+}
+
 // ---------------------------------------------------------------- shorts
 
 #[derive(Deserialize)]
@@ -562,6 +599,7 @@ pub fn run() {
             transcribe,
             find_profanity,
             export,
+            fetch_video,
             find_shorts,
             export_short,
             preview_captions,

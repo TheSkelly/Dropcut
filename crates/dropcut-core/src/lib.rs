@@ -3,6 +3,7 @@
 //! Everything that touches media lives here so the desktop app and the CLI
 //! share one implementation:
 //!
+//! * [`download`]: fetching a video from a link with yt-dlp
 //! * [`media`]: probing files and decoding audio through ffmpeg
 //! * [`silence`]: finding quiet stretches and building waveform peaks
 //! * [`timeline`]: the edit decision list (what to keep, what to drop)
@@ -19,6 +20,7 @@
 
 pub mod burn;
 pub mod captions;
+pub mod download;
 pub mod error;
 pub mod media;
 pub mod models;

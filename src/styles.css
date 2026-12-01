@@ -851,3 +851,19 @@ input[type="color"] {
   gap: 2px;
   margin-left: 26px;
 }
+
+.link-open {
+  margin: 18px auto 0;
+  width: min(520px, 90%);
+  display: grid;
+  gap: 6px;
+  text-align: center;
+}
+.link-row {
+  display: flex;
+  gap: 8px;
+}
+.link-row input {
+  flex: 1;
+  min-width: 0;
+}

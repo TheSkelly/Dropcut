@@ -14,6 +14,8 @@ mockIPC(async (cmd, args: any) => {
         version: "0.1.0",
         gpu_backend: "Vulkan (NVIDIA / AMD / Intel)",
         ffmpeg_ok: true,
+        ytdlp_ok: true,
+        ytdlp_hint: "Install it once with Homebrew: brew install yt-dlp",
         ffmpeg_path: "ffmpeg",
         default_model: "large-v3-turbo-q5_0",
         models: [
@@ -38,6 +40,8 @@ mockIPC(async (cmd, args: any) => {
       return args.zoom.enabled ? [{ start: 2.9, end: 6.0, scale: args.zoom.amount }] : [];
     case "export":
       return { output: "/videos/test (DropCut).mp4", srt: "/videos/test (DropCut).srt", encoder: "nvenc", duration: 9.8 };
+    case "fetch_video":
+      return "/videos/test.mp4";
     case "find_shorts":
       return {
         shorts: [

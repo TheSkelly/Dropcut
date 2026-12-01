@@ -20,7 +20,9 @@ once in Terminal: `xattr -cr /Applications/DropCut.app`.
 
 ## Using it
 
-1. **Drop a video** onto the window (or press Ctrl/Cmd+O). Pauses are detected
+1. **Drop a video** onto the window (or press Ctrl/Cmd+O), or paste a video link
+   (needs the free `yt-dlp` tool: `brew install yt-dlp` on Mac, `winget install yt-dlp.yt-dlp`
+   on Windows; only use videos you own or have permission to use). Pauses are detected
    straight away and shown in orange on the waveform.
 2. **Click any highlighted region** to keep it or cut it again. Tune detection
    on the right: *Shortest pause to cut* and *Breathing room*. With
