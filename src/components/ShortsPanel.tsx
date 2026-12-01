@@ -28,6 +28,7 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
   const [focusX, setFocusX] = useState(0.5);
   const [follow, setFollow] = useState(true);
   const [brief, setBrief] = useState("");
+  const [titleCard, setTitleCard] = useState(true);
   const [tighten, setTighten] = useState(true);
   const [apiKey, setApiKey] = useState("");
   const [remember, setRemember] = useState(false);
@@ -105,6 +106,7 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
           tighten,
           focus_x: focusX,
           follow_face: follow,
+          title_card: titleCard,
         }),
       );
       if (!r) return; // cancelled or failed; the error banner explains
@@ -168,6 +170,10 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
                 ? "Used only when no face is found."
                 : "Where the 9:16 frame sits on a wide video. Put the speaker in it."}
             </small>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={titleCard} onChange={(e) => setTitleCard(e.target.checked)} />
+            Title card for the first 3 seconds
           </label>
           <label className="check">
             <input type="checkbox" checked={tighten} onChange={(e) => setTighten(e.target.checked)} />

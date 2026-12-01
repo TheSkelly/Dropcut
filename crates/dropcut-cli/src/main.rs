@@ -52,6 +52,7 @@ SHORTS OPTIONS (dropcut shorts):
   --prompt <text>          What you want, e.g. 'every time pricing comes up' (Claude, or keyword match offline)
   --words <words.json>     Reuse a transcript from `dropcut transcribe` (skips speech recognition)
   --focus-x <0..1>         Crop position when no face is found (default 0.5 = centre)
+  --no-title               Don't show the title card at the start of each clip
   --no-follow              Don't follow the speaker's face; use a fixed crop
   --llm-model <id>         Claude model for picking clips (default claude-sonnet-5-5)
   --list                   Only list the chosen moments (JSON); don't render
@@ -80,6 +81,7 @@ struct Args {
     words_file: Option<PathBuf>,
     focus_x: f64,
     no_follow: bool,
+    no_title: bool,
     llm_model: Option<String>,
     list_only: bool,
 }
@@ -126,6 +128,7 @@ fn parse_args() -> Result<Args, String> {
             "--llm-model" => a.llm_model = Some(value(&arg)?),
             "--list" => a.list_only = true,
             "--no-follow" => a.no_follow = true,
+            "--no-title" => a.no_title = true,
             "--fonts" => a.fonts = Some(value(&arg)?.into()),
             "--zoom" => {
                 // Optional numeric amount right after the flag.
@@ -325,11 +328,12 @@ fn run_shorts(a: &Args, paths: &FfmpegPaths) -> Result<(), String> {
         let _ = a.no_follow;
 
         let cues = captions::build_cues(&transcript.words, &timeline, &caption_settings);
+        let card = if a.no_title { None } else { shorts::title_card(c, timeline.output_duration()) };
         let bs = BurnSettings { enabled: true, style, ..Default::default() };
         let effects = VideoEffects {
             zoom_focus_y: 0.4,
             vertical: Some(vertical),
-            subtitles: Some(burn::to_ass(&cues, &bs, shorts::OUT_W, shorts::OUT_H)),
+            subtitles: Some(burn::to_ass_with_title(&cues, &bs, shorts::OUT_W, shorts::OUT_H, card.as_ref())),
             fonts_dir: fonts.clone(),
             ..Default::default()
         };

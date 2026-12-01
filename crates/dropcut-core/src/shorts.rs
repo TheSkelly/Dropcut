@@ -374,6 +374,49 @@ pub fn find_with_llm(
     parse_llm_response(&reply, words, duration, settings)
 }
 
+// ------------------------------------------------------------ title card
+
+/// Longest card text we show; more than this wraps to three lines on a phone.
+const CARD_MAX_CHARS: usize = 70;
+
+fn clip_to_chars(text: &str, max: usize) -> String {
+    let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.chars().count() <= max {
+        return t;
+    }
+    let cut: String = t.chars().take(max).collect();
+    // Break at the last space so a word is never cut in half.
+    let cut = cut.rsplit_once(' ').map(|(a, _)| a.to_string()).unwrap_or(cut);
+    format!("{}\u{2026}", cut.trim_end_matches(|c: char| !c.is_alphanumeric()))
+}
+
+/// Text for the title card. Claude's titles are written to be read, so use them.
+/// The offline picker's "title" is just the first words of a sentence, so use the
+/// whole opening line if it fits, else a clean cut of it.
+pub fn card_text(pick: &ShortCandidate) -> String {
+    let llm_title = pick.source == "llm" && !pick.title.trim().is_empty();
+    let raw = if llm_title {
+        pick.title.as_str()
+    } else if !pick.hook.trim().is_empty() {
+        pick.hook.as_str()
+    } else {
+        pick.title.as_str()
+    };
+    clip_to_chars(raw.trim().trim_end_matches(['.', ',', ';', ':']), CARD_MAX_CHARS)
+}
+
+/// The card for a clip that is `output_duration` seconds long: from just after
+/// the first frame for up to three seconds, never longer than half the clip.
+pub fn title_card(pick: &ShortCandidate, output_duration: f64) -> Option<crate::burn::TitleCard> {
+    let text = card_text(pick);
+    if text.is_empty() || output_duration < 4.0 {
+        return None;
+    }
+    let start: f64 = 0.3;
+    let end = (start + 3.0).min(output_duration / 2.0);
+    Some(crate::burn::TitleCard { text, start, end })
+}
+
 // ------------------------------------------------------------ building a clip
 
 /// Timeline for one short: everything outside the pick is cut, and pauses
@@ -652,6 +695,37 @@ mod tests {
         let p = build_prompt(&talk(4), &ShortsSettings::default());
         assert!(p.contains("between 20 and 75 seconds"));
         assert!(p.contains("[0.0-2.0]"), "{p}");
+    }
+
+    fn cand(title: &str, hook: &str, source: &str) -> ShortCandidate {
+        ShortCandidate { start: 0.0, end: 30.0, title: title.into(), hook: hook.into(), score: 50, source: source.into() }
+    }
+
+    #[test]
+    fn card_uses_claudes_title_but_the_offline_opening_line() {
+        assert_eq!(card_text(&cand("Why people quit", "Why does everyone quit?", "llm")), "Why people quit");
+        assert_eq!(card_text(&cand("Why does everyone quit so", "Why does everyone quit so early?", "heuristic")), "Why does everyone quit so early?");
+        assert_eq!(card_text(&cand("", "Nobody tells you this.", "llm")), "Nobody tells you this");
+        assert_eq!(card_text(&cand("", "", "heuristic")), "");
+    }
+
+    #[test]
+    fn long_card_text_is_cut_at_a_word_with_an_ellipsis() {
+        let long = "This is a really long opening sentence that keeps going well past what fits on a phone screen";
+        let t = card_text(&cand("", long, "heuristic"));
+        assert!(t.chars().count() <= CARD_MAX_CHARS + 1, "{t}");
+        assert!(t.ends_with('\u{2026}') && !t.contains("  "), "{t}");
+        assert!(long.starts_with(t.trim_end_matches('\u{2026}')), "cut on a word boundary: {t}");
+    }
+
+    #[test]
+    fn title_card_timing_is_short_and_skipped_for_tiny_clips() {
+        let c = cand("Hello", "", "llm");
+        let card = title_card(&c, 30.0).unwrap();
+        assert_eq!((card.start, card.end), (0.3, 3.3));
+        assert!(title_card(&c, 3.0).is_none());
+        assert_eq!(title_card(&c, 5.0).unwrap().end, 2.5, "never more than half a short clip");
+        assert!(title_card(&cand("", "", "llm"), 30.0).is_none());
     }
 
     #[test]

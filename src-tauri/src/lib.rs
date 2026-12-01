@@ -436,6 +436,9 @@ struct ExportShortRequest {
     /// Pan the crop to follow the speaker's face.
     #[serde(default = "yes")]
     follow_face: bool,
+    /// Show the clip's title at the top for the first few seconds.
+    #[serde(default = "yes")]
+    title_card: bool,
 }
 
 fn yes() -> bool {
@@ -489,7 +492,8 @@ async fn export_short(app: AppHandle, state: State<'_, AppState>, req: ExportSho
         let cues = captions::build_cues(&req.words, &timeline, &shorts::caption_settings());
         let mut effects = VideoEffects { zoom_focus_y: 0.4, vertical: Some(vertical), ..Default::default() };
         if req.burn.enabled {
-            effects.subtitles = Some(burn::to_ass(&cues, &req.burn, shorts::OUT_W, shorts::OUT_H));
+            let card = if req.title_card { shorts::title_card(&req.pick, timeline.output_duration()) } else { None };
+            effects.subtitles = Some(burn::to_ass_with_title(&cues, &req.burn, shorts::OUT_W, shorts::OUT_H, card.as_ref()));
             effects.fonts_dir = fonts_dir.filter(|d| d.is_dir());
         }
         let outcome = render::render(
