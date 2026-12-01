@@ -54,6 +54,7 @@ SHORTS OPTIONS (dropcut shorts; <input> may be a web link):
   --words <words.json>     Reuse a transcript from `dropcut transcribe` (skips speech recognition)
   --focus-x <0..1>         Crop position when no face is found (default 0.5 = centre)
   --no-title               Don't show the title card at the start of each clip
+  --no-split               With two people on screen, don't stack them; follow one
   --no-follow              Don't follow the speaker's face; use a fixed crop
   --llm-model <id>         Claude model for picking clips (default claude-sonnet-5-5)
   --list                   Only list the chosen moments (JSON); don't render
@@ -82,6 +83,7 @@ struct Args {
     words_file: Option<PathBuf>,
     focus_x: f64,
     no_follow: bool,
+    no_split: bool,
     no_title: bool,
     llm_model: Option<String>,
     list_only: bool,
@@ -129,6 +131,7 @@ fn parse_args() -> Result<Args, String> {
             "--llm-model" => a.llm_model = Some(value(&arg)?),
             "--list" => a.list_only = true,
             "--no-follow" => a.no_follow = true,
+            "--no-split" => a.no_split = true,
             "--no-title" => a.no_title = true,
             "--fonts" => a.fonts = Some(value(&arg)?.into()),
             "--zoom" => {
@@ -339,23 +342,37 @@ fn run_shorts(a: &Args, paths: &FfmpegPaths) -> Result<(), String> {
 
         let mut vertical = Vertical { focus_x: a.focus_x, ..Default::default() };
         #[cfg(feature = "faces")]
+        let mut split_layout = false;
+        #[cfg(feature = "faces")]
         if let Some(det) = detector.as_mut() {
-            eprintln!("  clip {}/{}: following the speaker ...", i + 1, picks.len());
-            match dropcut_core::reframe::track_faces(paths, &input, c.start, c.end, det, 3.0, |_| {}) {
-                Ok(t) if t.is_usable() => {
-                    eprintln!("  face found in {}/{} frames", t.with_faces, t.frames);
-                    vertical.track = dropcut_core::reframe::to_output_keys(&t.path, &timeline);
+            eprintln!("  clip {}/{}: looking for faces ...", i + 1, picks.len());
+            match dropcut_core::reframe::detect_frames(paths, &input, c.start, c.end, det, 3.0, |_| {}) {
+                Ok(frames) => {
+                    let plan = dropcut_core::reframe::plan_reframe(&frames, &timeline, !a.no_split);
+                    eprintln!("  {}", plan.detail);
+                    split_layout = plan.layout == dropcut_core::reframe::Layout::Split;
+                    vertical.apply(&plan);
                 }
-                Ok(t) => eprintln!("  no steady face ({}/{} frames); using a fixed crop", t.with_faces, t.frames),
                 Err(e) => eprintln!("  face tracking failed ({e}); using a fixed crop"),
             }
         }
         #[cfg(not(feature = "faces"))]
-        let _ = a.no_follow;
+        let _ = (a.no_follow, a.no_split);
 
         let cues = captions::build_cues(&transcript.words, &timeline, &caption_settings);
-        let card = if a.no_title { None } else { shorts::title_card(c, timeline.output_duration()) };
-        let bs = BurnSettings { enabled: true, style, ..Default::default() };
+        // A title card would sit on the top person's head in a split-screen, so skip it there.
+        #[cfg(feature = "faces")]
+        let show_card = !a.no_title && !split_layout;
+        #[cfg(not(feature = "faces"))]
+        let show_card = !a.no_title;
+        let card = if show_card { shorts::title_card(c, timeline.output_duration()) } else { None };
+        #[allow(unused_mut)]
+        let mut bs = BurnSettings { enabled: true, style, ..Default::default() };
+        #[cfg(feature = "faces")]
+        if split_layout {
+            // Captions on the seam between the two people, not over a face.
+            bs.position = burn::CaptionPosition::Center;
+        }
         let effects = VideoEffects {
             zoom_focus_y: 0.4,
             vertical: Some(vertical),

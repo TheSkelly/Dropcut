@@ -476,6 +476,9 @@ struct ExportShortRequest {
     /// Show the clip's title at the top for the first few seconds.
     #[serde(default = "yes")]
     title_card: bool,
+    /// Stack two people in a split-screen when both are on camera.
+    #[serde(default = "yes")]
+    split_screen: bool,
 }
 
 fn yes() -> bool {
@@ -513,15 +516,23 @@ async fn export_short(app: AppHandle, state: State<'_, AppState>, req: ExportSho
 
         let mut vertical = Vertical { focus_x: req.focus_x.clamp(0.0, 1.0), ..Default::default() };
         let mut note = None;
+        let mut split_layout = false;
         if req.follow_face && info.width.unwrap_or(0) as f64 / info.height.unwrap_or(1).max(1) as f64 > 9.0 / 16.0 {
-            emit(&a, "export", None, "Following the speaker");
-            match UltraFace::new().and_then(|mut det| {
-                reframe::track_faces(&paths, &source, req.pick.start, req.pick.end, &mut det, 3.0, |p| {
-                    emit(&a, "export", Some(p), format!("Following the speaker {:.0}%", p * 100.0))
+            emit(&a, "export", None, "Looking for faces");
+            let frames = UltraFace::new().and_then(|mut det| {
+                reframe::detect_frames(&paths, &source, req.pick.start, req.pick.end, &mut det, 3.0, |p| {
+                    emit(&a, "export", Some(p), format!("Looking for faces {:.0}%", p * 100.0))
                 })
-            }) {
-                Ok(t) if t.is_usable() => vertical.track = reframe::to_output_keys(&t.path, &timeline),
-                Ok(_) => note = Some("No steady face was found, so the crop position setting was used.".to_string()),
+            });
+            match frames {
+                Ok(frames) => {
+                    let plan = reframe::plan_reframe(&frames, &timeline, req.split_screen);
+                    split_layout = plan.layout == reframe::Layout::Split;
+                    if plan.layout == reframe::Layout::Fixed {
+                        note = Some("No steady face was found, so the crop position setting was used.".to_string());
+                    }
+                    vertical.apply(&plan);
+                }
                 Err(e) => note = Some(format!("Face tracking failed ({e}); the crop position setting was used.")),
             }
         }
@@ -529,8 +540,14 @@ async fn export_short(app: AppHandle, state: State<'_, AppState>, req: ExportSho
         let cues = captions::build_cues(&req.words, &timeline, &shorts::caption_settings());
         let mut effects = VideoEffects { zoom_focus_y: 0.4, vertical: Some(vertical), ..Default::default() };
         if req.burn.enabled {
-            let card = if req.title_card { shorts::title_card(&req.pick, timeline.output_duration()) } else { None };
-            effects.subtitles = Some(burn::to_ass_with_title(&cues, &req.burn, shorts::OUT_W, shorts::OUT_H, card.as_ref()));
+            let mut burn_settings = req.burn.clone();
+            if split_layout {
+                // Captions on the seam between the two people, not over a face.
+                burn_settings.position = burn::CaptionPosition::Center;
+            }
+            // A title card would sit on the top person's head in a split-screen, so skip it there.
+            let card = if req.title_card && !split_layout { shorts::title_card(&req.pick, timeline.output_duration()) } else { None };
+            effects.subtitles = Some(burn::to_ass_with_title(&cues, &burn_settings, shorts::OUT_W, shorts::OUT_H, card.as_ref()));
             effects.fonts_dir = fonts_dir.filter(|d| d.is_dir());
         }
         let outcome = render::render(

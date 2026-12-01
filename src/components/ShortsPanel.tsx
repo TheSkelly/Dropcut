@@ -29,6 +29,7 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
   const [follow, setFollow] = useState(true);
   const [brief, setBrief] = useState("");
   const [titleCard, setTitleCard] = useState(true);
+  const [split, setSplit] = useState(true);
   const [tighten, setTighten] = useState(true);
   const [apiKey, setApiKey] = useState("");
   const [remember, setRemember] = useState(false);
@@ -107,6 +108,7 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
           focus_x: focusX,
           follow_face: follow,
           title_card: titleCard,
+          split_screen: split,
         }),
       );
       if (!r) return; // cancelled or failed; the error banner explains
@@ -159,6 +161,10 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
             <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
             Follow the speaker's face
           </label>
+          <label className="check" title="When two people are on camera, stack them top and bottom, each followed in their own half.">
+            <input type="checkbox" checked={split} disabled={!follow} onChange={(e) => setSplit(e.target.checked)} />
+            Split screen when two people are on camera
+          </label>
           <label className="slider">
             <span className="slider-head">
               <span>{follow ? "Fallback crop position" : "Crop position"}</span>
@@ -173,7 +179,7 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
           </label>
           <label className="check">
             <input type="checkbox" checked={titleCard} onChange={(e) => setTitleCard(e.target.checked)} />
-            Title card for the first 3 seconds
+            Title card for the first 3 seconds (not in split-screen)
           </label>
           <label className="check">
             <input type="checkbox" checked={tighten} onChange={(e) => setTighten(e.target.checked)} />

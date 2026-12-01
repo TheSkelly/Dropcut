@@ -451,11 +451,34 @@ pub struct Vertical {
     /// When it has two or more points the crop pans to follow it.
     #[serde(skip)]
     pub track: Vec<(f64, f64)>,
+    /// Second person's path, same format. With both `track` (the person on the
+    /// left, shown on top) and `track2` (right, shown below) the picture is a
+    /// two-person split-screen instead of a single crop.
+    #[serde(skip)]
+    pub track2: Vec<(f64, f64)>,
 }
 
 impl Default for Vertical {
     fn default() -> Self {
-        Self { focus_x: 0.5, track: Vec::new() }
+        Self { focus_x: 0.5, track: Vec::new(), track2: Vec::new() }
+    }
+}
+
+impl Vertical {
+    /// Both people have a camera path, so draw a split-screen.
+    pub fn is_split(&self) -> bool {
+        self.track.len() >= 2 && self.track2.len() >= 2
+    }
+}
+
+/// Size of each half of a split-screen.
+const HALF_H: u32 = OUT_H / 2;
+
+impl Vertical {
+    /// Copy the camera paths from a [`crate::reframe::ReframePlan`].
+    pub fn apply(&mut self, plan: &crate::reframe::ReframePlan) {
+        self.track = plan.track.clone();
+        self.track2 = plan.track2.clone();
     }
 }
 
@@ -492,6 +515,35 @@ fn pan_expression(track: &[(f64, f64)], src_w: u32, cw: u32) -> String {
         expr.push_str(&format!("+({dx:.1})*clip((t-{t0:.3})/{dt:.3}\\,0\\,1)"));
     }
     expr
+}
+
+/// Filter-graph lines that turn the labelled input `[input]` into a two-person
+/// split-screen `[output]`: the left person on top, the right person below, each
+/// half a 1080x960 crop that pans to follow its own face.
+pub fn split_graph(src_w: u32, src_h: u32, v: &Vertical, input: &str, output: &str) -> Vec<String> {
+    let ratio = OUT_W as f64 / HALF_H as f64; // 9:8, wider than the full-frame 9:16
+    let (cw, ch) = if src_w as f64 / src_h as f64 > ratio {
+        (((src_h as f64 * ratio) / 2.0).round() as u32 * 2, src_h)
+    } else {
+        (src_w, ((src_w as f64 / ratio) / 2.0).round() as u32 * 2)
+    };
+    let cw = cw.min(src_w);
+    let ch = ch.min(src_h);
+    let y = (src_h - ch) / 2;
+    let half = |label: &str, track: &[(f64, f64)], out: &str| {
+        let x = if cw < src_w && track.len() >= 2 {
+            format!("x='{}'", pan_expression(track, src_w, cw))
+        } else {
+            format!("x={}", (src_w - cw) / 2)
+        };
+        format!("[{label}]crop={cw}:{ch}:{x}:y={y},scale={OUT_W}:{HALF_H}:flags=lanczos,setsar=1[{out}]")
+    };
+    vec![
+        format!("[{input}]split=2[{output}_a][{output}_b]"),
+        half(&format!("{output}_a"), &v.track, &format!("{output}_top")),
+        half(&format!("{output}_b"), &v.track2, &format!("{output}_bot")),
+        format!("[{output}_top][{output}_bot]vstack=inputs=2[{output}]"),
+    ]
 }
 
 /// ffmpeg filters that crop a `src_w`x`src_h` frame to 9:16 and scale to
@@ -746,7 +798,7 @@ mod tests {
 
     #[test]
     fn vertical_filter_pans_along_the_track() {
-        let v = Vertical { focus_x: 0.5, track: vec![(0.0, 0.3), (2.0, 0.3), (4.0, 0.7), (6.0, 0.7)] };
+        let v = Vertical { focus_x: 0.5, track: vec![(0.0, 0.3), (2.0, 0.3), (4.0, 0.7), (6.0, 0.7)], ..Default::default() };
         let f = vertical_filter(1920, 1080, &v);
         // crop is 608 wide: x(0.3)=576-304=272, x(0.7)=1344-304=1040
         assert!(f.starts_with("crop=608:1080:x='272.0+(768.0)*clip((t-2.000)/2.000\\,0\\,1)':y=0,"), "{f}");
@@ -764,10 +816,45 @@ mod tests {
     }
 
     #[test]
+    fn split_needs_two_real_paths() {
+        let p = vec![(0.0, 0.3), (1.0, 0.3)];
+        assert!(!Vertical { track: p.clone(), ..Default::default() }.is_split());
+        assert!(!Vertical { track: p.clone(), track2: vec![(0.0, 0.7)], ..Default::default() }.is_split());
+        assert!(Vertical { track: p.clone(), track2: p, ..Default::default() }.is_split());
+    }
+
+    #[test]
+    fn split_graph_stacks_two_panning_halves() {
+        let v = Vertical {
+            focus_x: 0.5,
+            track: vec![(0.0, 0.25), (2.0, 0.25), (4.0, 0.35)],
+            track2: vec![(0.0, 0.75), (4.0, 0.75)],
+        };
+        let g = split_graph(1920, 1080, &v, "vb", "vs");
+        assert_eq!(g.len(), 4);
+        assert_eq!(g[0], "[vb]split=2[vs_a][vs_b]");
+        // Halves are 9:8: 1215 wide on a 1080-high source, scaled to 1080x960.
+        assert!(g[1].starts_with("[vs_a]crop=1216:1080:x='"), "{}", g[1]);
+        assert!(g[1].ends_with("scale=1080:960:flags=lanczos,setsar=1[vs_top]"), "{}", g[1]);
+        assert!(g[1].contains("clip((t-2.000)/2.000"), "left person pans: {}", g[1]);
+        // 0.75 * 1920 - 608 = 832, but a 1216-wide crop can start no later than 1920 - 1216 = 704.
+        assert!(g[2].starts_with("[vs_b]crop=1216:1080:x='704.0':y=0,"), "right is clamped to the frame edge: {}", g[2]);
+        assert_eq!(g[3], "[vs_top][vs_bot]vstack=inputs=2[vs]");
+    }
+
+    #[test]
+    fn split_graph_handles_narrow_sources_by_cropping_height() {
+        let v = Vertical { track: vec![(0.0, 0.3), (1.0, 0.3)], track2: vec![(0.0, 0.7), (1.0, 0.7)], ..Default::default() };
+        // A square source is narrower than 9:8, so the crop is full-width and shorter.
+        let g = split_graph(1000, 1000, &v, "a", "b");
+        assert!(g[1].contains("crop=1000:888:x=0:y=56"), "{}", g[1]);
+    }
+
+    #[test]
     fn single_point_or_portrait_falls_back_to_static() {
-        let one = Vertical { focus_x: 0.5, track: vec![(0.0, 0.2)] };
+        let one = Vertical { focus_x: 0.5, track: vec![(0.0, 0.2)], ..Default::default() };
         assert!(vertical_filter(1920, 1080, &one).starts_with("crop=608:1080:656:0,"));
-        let tracked = Vertical { focus_x: 0.5, track: vec![(0.0, 0.2), (1.0, 0.9)] };
+        let tracked = Vertical { focus_x: 0.5, track: vec![(0.0, 0.2), (1.0, 0.9)], ..Default::default() };
         assert!(vertical_filter(1080, 1920, &tracked).starts_with("crop=1080:1920:0:0,"), "portrait has nothing to pan");
     }
 

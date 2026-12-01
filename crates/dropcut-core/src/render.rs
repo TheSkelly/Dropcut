@@ -99,14 +99,29 @@ pub fn build_filter_graph(timeline: &Timeline, info: &MediaInfo, censor_mode: Ce
                 chain.push_str(&z);
             }
         }
-        if let (Some(v), Some(w), Some(h)) = (&effects.vertical, info.width, info.height) {
-            chain.push(',');
-            chain.push_str(&shorts::vertical_filter(w, h, v));
+        let split = match (&effects.vertical, info.width, info.height) {
+            (Some(v), Some(w), Some(h)) if v.is_split() => Some((v, w, h)),
+            _ => None,
+        };
+        if let Some((v, w, h)) = split {
+            // Two people: finish the main chain, draw both halves, then caption the stacked picture.
+            graph.push(format!("{chain}[vb]"));
+            graph.extend(shorts::split_graph(w, h, v, "vb", "vs"));
+            graph.push(if effects.subtitles.is_some() {
+                format!("[vs]subtitles={SUBS_FILE}:fontsdir={FONTS_DIR}[v]")
+            } else {
+                "[vs]null[v]".to_string()
+            });
+        } else {
+            if let (Some(v), Some(w), Some(h)) = (&effects.vertical, info.width, info.height) {
+                chain.push(',');
+                chain.push_str(&shorts::vertical_filter(w, h, v));
+            }
+            if effects.subtitles.is_some() {
+                chain.push_str(&format!(",subtitles={SUBS_FILE}:fontsdir={FONTS_DIR}"));
+            }
+            graph.push(format!("{chain}[v]"));
         }
-        if effects.subtitles.is_some() {
-            chain.push_str(&format!(",subtitles={SUBS_FILE}:fontsdir={FONTS_DIR}"));
-        }
-        graph.push(format!("{chain}[v]"));
     }
 
     if info.has_audio {
@@ -400,6 +415,22 @@ mod tests {
         let (zp, cr, sub) = (v.find("zoompan=").unwrap(), v.find("crop=").unwrap(), v.find("subtitles=").unwrap());
         assert!(zp < cr && cr < sub, "{v}");
         assert!(v.contains("scale=1080:1920"));
+    }
+
+    #[test]
+    fn split_screen_graph_is_wired_end_to_end() {
+        let v = Vertical { track: vec![(0.0, 0.25), (3.0, 0.3)], track2: vec![(0.0, 0.75), (3.0, 0.7)], ..Default::default() };
+        let fx = VideoEffects { vertical: Some(v), subtitles: Some(String::new()), ..Default::default() };
+        let g = build_filter_graph(&timeline(), &info(true), CensorMode::Mute, &fx);
+        let lines: Vec<&str> = g.lines().collect();
+        assert!(lines[0].starts_with("[0:v:0]select=") && lines[0].ends_with("[vb];"), "{}", lines[0]);
+        assert!(g.contains("[vb]split=2[vs_a][vs_b];"), "{g}");
+        assert!(g.contains("[vs_top][vs_bot]vstack=inputs=2[vs];"), "{g}");
+        assert!(g.contains("[vs]subtitles=captions.ass:fontsdir=fonts[v];"), "captions go on the stacked picture: {g}");
+        assert!(g.contains("[a]"), "audio still mapped");
+        // Without captions the stacked picture still ends on [v].
+        let fx2 = VideoEffects { vertical: fx.vertical.clone(), ..Default::default() };
+        assert!(build_filter_graph(&timeline(), &info(true), CensorMode::Mute, &fx2).contains("[vs]null[v]"));
     }
 
     #[test]

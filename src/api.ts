@@ -89,6 +89,7 @@ export const api = {
     focus_x: number;
     follow_face: boolean;
     title_card: boolean;
+    split_screen: boolean;
   }) => invoke<Exported>("export_short", { req }),
   previewZoom: (timeline: Timeline, words: Word[], captions: CaptionSettings, zoom: ZoomSettings) =>
     invoke<ZoomSegment[]>("preview_zoom", { timeline, words, captions, zoom }),

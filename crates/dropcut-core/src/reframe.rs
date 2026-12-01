@@ -323,6 +323,32 @@ impl Track {
     }
 }
 
+/// Run `detector` over `[start, end)` of `input` at `fps` frames a second.
+pub fn detect_frames(
+    paths: &FfmpegPaths,
+    input: &Path,
+    start: f64,
+    end: f64,
+    detector: &mut dyn FaceDetector,
+    fps: f64,
+    mut progress: impl FnMut(f64),
+) -> Result<Vec<(f64, Vec<Face>)>> {
+    let total = ((end - start) * fps).max(1.0);
+    let mut frames: Vec<(f64, Vec<Face>)> = Vec::new();
+    sample_frames(paths, input, start, end, fps, |t, rgb| {
+        frames.push((t, detector.detect(rgb)?));
+        progress((frames.len() as f64 / total).min(1.0));
+        Ok(())
+    })?;
+    Ok(frames)
+}
+
+/// Follow one speaker through already-detected frames.
+pub fn track_from_frames(frames: &[(f64, Vec<Face>)]) -> Track {
+    let with_faces = frames.iter().filter(|(_, f)| !f.is_empty()).count();
+    Track { path: smooth(&pick_subjects(frames)), frames: frames.len(), with_faces }
+}
+
 /// Detect and follow the speaker between `start` and `end` of `input`.
 pub fn track_faces(
     paths: &FfmpegPaths,
@@ -331,18 +357,140 @@ pub fn track_faces(
     end: f64,
     detector: &mut dyn FaceDetector,
     fps: f64,
-    mut progress: impl FnMut(f64),
+    progress: impl FnMut(f64),
 ) -> Result<Track> {
-    let total = ((end - start) * fps).max(1.0);
-    let mut frames: Vec<(f64, Vec<Face>)> = Vec::new();
-    sample_frames(paths, input, start, end, fps, |t, rgb| {
-        frames.push((t, detector.detect(rgb)?));
-        progress((frames.len() as f64 / total).min(1.0));
-        Ok(())
-    })?;
-    let with_faces = frames.iter().filter(|(_, f)| !f.is_empty()).count();
-    let path = smooth(&pick_subjects(&frames));
-    Ok(Track { path, frames: frames.len(), with_faces })
+    Ok(track_from_frames(&detect_frames(paths, input, start, end, detector, fps, progress)?))
+}
+
+// ---------------------------------------------------------------- two people
+
+/// Two faces this far apart (fraction of frame width) are two people, not one
+/// face detected twice or a face and its reflection.
+const SPLIT_MIN_SEPARATION: f64 = 0.22;
+/// The smaller face must be at least this fraction of the larger's area, or the
+/// second "person" is probably someone in the background.
+const SPLIT_MIN_SIZE_RATIO: f64 = 0.4;
+/// Share of frames that must show both people before a split layout is used.
+const SPLIT_MIN_SHARE: f64 = 0.4;
+
+/// The two main people in a frame as `(left, right)`, if there are two.
+pub fn two_faces(faces: &[Face]) -> Option<(Face, Face)> {
+    let mut by_size: Vec<Face> = faces.to_vec();
+    by_size.sort_by(|a, b| b.area().total_cmp(&a.area()));
+    let (big, small) = (*by_size.first()?, *by_size.get(1)?);
+    if small.area() < SPLIT_MIN_SIZE_RATIO * big.area() || (big.cx - small.cx).abs() < SPLIT_MIN_SEPARATION {
+        return None;
+    }
+    Some(if big.cx < small.cx { (big, small) } else { (small, big) })
+}
+
+/// Camera paths for a two-person split-screen: one per person, in source time.
+#[derive(Debug, Clone, Default)]
+pub struct SplitTrack {
+    pub left: Vec<(f64, f64)>,
+    pub right: Vec<(f64, f64)>,
+    /// Frames sampled, and how many showed both people.
+    pub frames: usize,
+    pub paired: usize,
+}
+
+/// Decide whether this is a two-person scene and, if so, follow both people.
+/// Returns `None` for a single speaker (use [`track_from_frames`]).
+pub fn plan_split(frames: &[(f64, Vec<Face>)]) -> Option<SplitTrack> {
+    let paired = frames.iter().filter(|(_, f)| two_faces(f).is_some()).count();
+    if frames.is_empty() || (paired as f64) < SPLIT_MIN_SHARE * frames.len() as f64 {
+        return None;
+    }
+    let first = frames.iter().find_map(|(_, f)| two_faces(f))?;
+    let (mut last_l, mut last_r) = (first.0.cx, first.1.cx);
+    let mut left: Vec<(f64, Option<f64>)> = Vec::with_capacity(frames.len());
+    let mut right: Vec<(f64, Option<f64>)> = Vec::with_capacity(frames.len());
+    for (t, faces) in frames {
+        if let Some((l, r)) = two_faces(faces) {
+            (last_l, last_r) = (l.cx, r.cx);
+            left.push((*t, Some(l.cx)));
+            right.push((*t, Some(r.cx)));
+        } else if let Some(f) = faces.iter().copied().max_by(|a, b| a.area().total_cmp(&b.area())) {
+            // One person visible: give them to whoever they were closest to.
+            if (f.cx - last_l).abs() <= (f.cx - last_r).abs() {
+                last_l = f.cx;
+                left.push((*t, Some(f.cx)));
+                right.push((*t, None));
+            } else {
+                last_r = f.cx;
+                left.push((*t, None));
+                right.push((*t, Some(f.cx)));
+            }
+        } else {
+            left.push((*t, None));
+            right.push((*t, None));
+        }
+    }
+    let (left, right) = (smooth(&left), smooth(&right));
+    if left.is_empty() || right.is_empty() {
+        return None;
+    }
+    Some(SplitTrack { left, right, frames: frames.len(), paired })
+}
+
+/// How a short ended up framed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// No usable face: the fixed crop position.
+    Fixed,
+    /// One crop that pans after the speaker.
+    Follow,
+    /// Two people stacked, each followed in their own half.
+    Split,
+}
+
+/// The decision for one clip, ready to copy into a [`crate::shorts::Vertical`].
+#[derive(Debug, Clone)]
+pub struct ReframePlan {
+    pub layout: Layout,
+    /// Camera path on the output timeline (the left person in a split).
+    pub track: Vec<(f64, f64)>,
+    /// The right person's path (split only).
+    pub track2: Vec<(f64, f64)>,
+    /// Plain-words explanation, for logs and the app's notes.
+    pub detail: String,
+}
+
+/// Choose and build the framing from detected `frames`: a two-person split if
+/// `allow_split` and both people are on screen often enough, else follow one
+/// speaker, else fall back to the fixed crop. Paths are moved onto `timeline`.
+pub fn plan_reframe(frames: &[(f64, Vec<Face>)], timeline: &Timeline, allow_split: bool) -> ReframePlan {
+    if allow_split {
+        if let Some(sp) = plan_split(frames) {
+            let (a, b) = (to_output_keys(&sp.left, timeline), to_output_keys(&sp.right, timeline));
+            if a.len() >= 2 && b.len() >= 2 {
+                return ReframePlan {
+                    layout: Layout::Split,
+                    track: a,
+                    track2: b,
+                    detail: format!("two people on screen in {}/{} frames: split-screen", sp.paired, sp.frames),
+                };
+            }
+        }
+    }
+    let t = track_from_frames(frames);
+    if t.is_usable() {
+        let keys = to_output_keys(&t.path, timeline);
+        if keys.len() >= 2 {
+            return ReframePlan {
+                layout: Layout::Follow,
+                track: keys,
+                track2: Vec::new(),
+                detail: format!("face found in {}/{} frames", t.with_faces, t.frames),
+            };
+        }
+    }
+    ReframePlan {
+        layout: Layout::Fixed,
+        track: Vec::new(),
+        track2: Vec::new(),
+        detail: format!("no steady face ({}/{} frames); using a fixed crop", t.with_faces, t.frames),
+    }
 }
 
 /// Move a source-time path onto the edited timeline, dropping points inside cuts.
@@ -459,6 +607,95 @@ mod tests {
         let path = vec![(5.0, 0.1), (12.0, 0.2), (22.0, 0.3), (30.0, 0.4), (50.0, 0.9)];
         let keys = to_output_keys(&path, &t);
         assert_eq!(keys, vec![(2.0, 0.2), (15.0, 0.4)], "{keys:?}");
+    }
+
+    fn pair(l: f64, r: f64) -> Vec<Face> {
+        vec![face(l, 0.18), face(r, 0.16)]
+    }
+
+    #[test]
+    fn two_faces_needs_two_comparable_separated_people() {
+        let (l, r) = two_faces(&pair(0.7, 0.25)).unwrap();
+        assert!(l.cx < r.cx, "returned left to right");
+        assert!(two_faces(&[face(0.5, 0.2)]).is_none(), "one person");
+        assert!(two_faces(&pair(0.5, 0.6)).is_none(), "too close: the same person twice");
+        assert!(two_faces(&[face(0.2, 0.30), face(0.8, 0.05)]).is_none(), "tiny face in the background");
+        assert!(two_faces(&[]).is_none());
+        // Three people: the two largest are used.
+        let three = vec![face(0.15, 0.10), face(0.45, 0.20), face(0.85, 0.19)];
+        let (l, r) = two_faces(&three).unwrap();
+        assert!((l.cx - 0.45).abs() < 1e-9 && (r.cx - 0.85).abs() < 1e-9);
+    }
+
+    #[test]
+    fn split_needs_both_people_in_enough_of_the_clip() {
+        let both: Vec<_> = (0..30).map(|i| (i as f64 / 3.0, pair(0.25, 0.75))).collect();
+        let s = plan_split(&both).expect("interview");
+        assert!(s.left.iter().all(|(_, c)| (c - 0.25).abs() < 0.02));
+        assert!(s.right.iter().all(|(_, c)| (c - 0.75).abs() < 0.02));
+        assert_eq!((s.frames, s.paired), (30, 30));
+
+        let single: Vec<_> = (0..30).map(|i| (i as f64 / 3.0, vec![face(0.5, 0.2)])).collect();
+        assert!(plan_split(&single).is_none());
+        // Two people for only a quarter of the clip: stay single.
+        let mostly_one: Vec<_> =
+            (0..40).map(|i| (i as f64 / 3.0, if i < 10 { pair(0.25, 0.75) } else { vec![face(0.25, 0.2)] })).collect();
+        assert!(plan_split(&mostly_one).is_none());
+        assert!(plan_split(&[]).is_none());
+    }
+
+    #[test]
+    fn split_keeps_each_person_on_their_own_side_when_one_leaves_frame() {
+        // Both visible, then only the right person for a while, then both again.
+        let frames: Vec<_> = (0..30)
+            .map(|i| {
+                let faces = if (10..18).contains(&i) { vec![face(0.76, 0.2)] } else { pair(0.24, 0.75) };
+                (i as f64 / 3.0, faces)
+            })
+            .collect();
+        let s = plan_split(&frames).unwrap();
+        assert!(s.left.iter().all(|(_, c)| (c - 0.24).abs() < 0.03), "left stays put while absent: {:?}", s.left);
+        assert!(s.right.iter().all(|(_, c)| (c - 0.75).abs() < 0.03), "{:?}", s.right);
+    }
+
+    #[test]
+    fn split_follows_each_person_as_they_move() {
+        let frames: Vec<_> = (0..45)
+            .map(|i| (i as f64 / 3.0, pair(0.25 + 0.004 * i as f64, 0.75)))
+            .collect();
+        let s = plan_split(&frames).unwrap();
+        assert!(s.left.last().unwrap().1 > 0.32, "left person drifted right and was followed");
+        assert!((s.right.last().unwrap().1 - 0.75).abs() < 0.02);
+    }
+
+    fn whole(d: f64) -> Timeline {
+        Timeline::new(d)
+    }
+
+    #[test]
+    fn plan_reframe_picks_split_follow_or_fixed() {
+        let two: Vec<_> = (0..30).map(|i| (i as f64 / 3.0, pair(0.25, 0.75))).collect();
+        let one: Vec<_> = (0..30).map(|i| (i as f64 / 3.0, vec![face(0.4, 0.2)])).collect();
+        let none: Vec<_> = (0..30).map(|i| (i as f64 / 3.0, Vec::new())).collect();
+        let t = whole(10.0);
+
+        let p = plan_reframe(&two, &t, true);
+        assert_eq!(p.layout, Layout::Split);
+        assert!(p.track.len() >= 2 && p.track2.len() >= 2, "{}", p.detail);
+        assert_eq!(plan_reframe(&two, &t, false).layout, Layout::Follow, "split switched off: follow one person");
+        assert_eq!(plan_reframe(&one, &t, true).layout, Layout::Follow);
+        let f = plan_reframe(&none, &t, true);
+        assert_eq!(f.layout, Layout::Fixed);
+        assert!(f.track.is_empty() && f.detail.contains("fixed crop"));
+        assert_eq!(plan_reframe(&[], &t, true).layout, Layout::Fixed);
+    }
+
+    #[test]
+    fn plan_reframe_falls_back_when_cuts_remove_the_whole_path() {
+        let two: Vec<_> = (0..30).map(|i| (i as f64 / 3.0, pair(0.25, 0.75))).collect();
+        let mut t = Timeline::new(10.0);
+        t.add(RegionKind::Manual, Span::new(0.0, 10.0), None);
+        assert_eq!(plan_reframe(&two, &t, true).layout, Layout::Fixed);
     }
 
     #[test]
