@@ -14,6 +14,7 @@ use dropcut_core::cleanup::{self, CleanupSettings};
 use dropcut_core::download;
 use dropcut_core::captions::{self, CaptionSettings};
 use dropcut_core::media::{self, FfmpegPaths, MediaInfo};
+use dropcut_core::podcast::{self, PodcastSettings};
 use dropcut_core::profanity::{self, ProfanitySettings};
 use dropcut_core::reframe::{self, UltraFace};
 use dropcut_core::render::{self, RenderSettings, VideoEffects};
@@ -459,6 +460,74 @@ async fn find_chapters(req: FindChaptersRequest) -> CmdResult<FoundChapters> {
     .await
 }
 
+// ---------------------------------------------------------------- podcast mode
+
+#[derive(Deserialize)]
+struct ComposePodcastRequest {
+    /// One camera per speaker, in speaker order.
+    cameras: Vec<PathBuf>,
+    /// One microphone per speaker; an empty path means "use that camera's own audio".
+    mics: Vec<PathBuf>,
+    #[serde(default)]
+    wide: Option<PathBuf>,
+}
+
+/// Switch between the speakers' cameras by who is talking and write one video.
+#[tauri::command]
+async fn compose_podcast(app: AppHandle, state: State<'_, AppState>, req: ComposePodcastRequest) -> CmdResult<PathBuf> {
+    if req.cameras.len() < 2 {
+        return Err("Podcast mode needs at least two speakers, each with a camera.".into());
+    }
+    let mics: Vec<PathBuf> = req
+        .cameras
+        .iter()
+        .enumerate()
+        .map(|(i, cam)| match req.mics.get(i) {
+            Some(m) if !m.as_os_str().is_empty() => m.clone(),
+            _ => cam.clone(),
+        })
+        .collect();
+    let dir = app.path().app_data_dir().map_err(err)?.join("podcasts");
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let stem = req.cameras[0].file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "podcast".into());
+    let mut output = dir.join(format!("{stem}-podcast.mp4"));
+    let mut n = 2;
+    while output.exists() {
+        output = dir.join(format!("{stem}-podcast-{n}.mp4"));
+        n += 1;
+    }
+    let cancel = reset_cancel(&state);
+    let a = app.clone();
+    emit(&app, "export", None, "Listening to each microphone");
+    blocking(move || {
+        let paths = ffmpeg_paths();
+        let levels = podcast::mic_levels(&paths, &mics).map_err(err)?;
+        let shots = podcast::plan_shots(&levels, &PodcastSettings::default(), req.wide.is_some());
+        if shots.is_empty() {
+            return Err("There was no audio to follow.".into());
+        }
+        let info = media::probe(&paths, &req.cameras[0]).map_err(err)?;
+        let canvas = podcast::Canvas {
+            width: info.width.unwrap_or(1920) / 2 * 2,
+            height: info.height.unwrap_or(1080) / 2 * 2,
+            fps: info.fps.filter(|f| *f > 1.0 && *f < 121.0).unwrap_or(30.0),
+        };
+        let rig = podcast::Rig { cameras: req.cameras.clone(), mics, wide: req.wide.clone() };
+        podcast::compose(
+            &paths,
+            &rig,
+            &shots,
+            canvas,
+            &output,
+            |p| emit(&a, "export", Some(p), format!("Switching cameras {:.0}%", p * 100.0)),
+            Some(cancel),
+        )
+        .map_err(err)?;
+        Ok(output)
+    })
+    .await
+}
+
 // ---------------------------------------------------------------- open from a link
 
 /// Download a video from a web link (via the user's yt-dlp) and return the file's path.
@@ -714,6 +783,7 @@ pub fn run() {
             find_bad_takes,
             export,
             fetch_video,
+            compose_podcast,
             find_chapters,
             find_shorts,
             export_short,

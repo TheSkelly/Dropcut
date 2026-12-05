@@ -9,6 +9,7 @@ use dropcut_core::chapters::{self, ChapterSettings};
 use dropcut_core::cleanup::{self, CleanupSettings};
 use dropcut_core::captions::{self, CaptionSettings};
 use dropcut_core::media::{self, FfmpegPaths};
+use dropcut_core::podcast::{self, PodcastSettings};
 use dropcut_core::profanity::{self, CensorMode, ProfanitySettings};
 use dropcut_core::render::{self, RenderSettings, VideoEffects, VideoEncoder};
 use dropcut_core::shorts::{self, ShortCandidate, ShortsSettings, Vertical};
@@ -25,6 +26,7 @@ USAGE:
   dropcut analyze <input> [options]           Show what would be cut (JSON)
   dropcut transcribe <input> [-o words.json]  Word-level transcript
   dropcut shorts <input> -o <folder> [opts]   Find the best moments and export vertical clips
+  dropcut podcast --cam A.mp4 --cam B.mp4 [--mic ...] -o out.mp4   Switch between speakers' cameras by who is talking
   dropcut chapters <input> [-o chapters.txt]  Chapter list for a YouTube description (needs a transcript)
   dropcut fetch <link> [-o folder]            Download a video from a link (needs yt-dlp installed)
   dropcut models                              List speech models
@@ -50,6 +52,14 @@ OPTIONS:
                            clean | highlight | pop | karaoke
   --fonts <dir>            Caption font folder (default: next to dropcut)
   --zoom [amount]          Automatic punch-in zooms (default 1.15)
+
+PODCAST OPTIONS (dropcut podcast):
+  --cam <file>             One camera per speaker, in speaker order (repeat the option)
+  --mic <file>             One microphone per speaker, same order (default: each camera's own audio)
+  --wide <file>            Wide shot, used when people talk over each other
+  --min-shot <secs>        Shortest time on one camera (default 1.5)
+  All files must start at the same moment. The result is an ordinary video you can
+  then run `dropcut shorts` or `dropcut cut` on.
 
 CHAPTERS OPTIONS (dropcut chapters):
   --min-chapter <secs>     Shortest chapter (default 45)
@@ -99,6 +109,10 @@ struct Args {
     verbatim: bool,
     keep_takes: bool,
     min_chapter: Option<f64>,
+    cams: Vec<PathBuf>,
+    mics: Vec<PathBuf>,
+    wide: Option<PathBuf>,
+    min_shot: Option<f64>,
     llm_model: Option<String>,
     list_only: bool,
 }
@@ -149,6 +163,10 @@ fn parse_args() -> Result<Args, String> {
             "--no-title" => a.no_title = true,
             "--bad-takes" => a.bad_takes = true,
             "--verbatim" => a.verbatim = true,
+            "--cam" => a.cams.push(value(&arg)?.into()),
+            "--mic" => a.mics.push(value(&arg)?.into()),
+            "--wide" => a.wide = Some(value(&arg)?.into()),
+            "--min-shot" => a.min_shot = Some(num(value(&arg)?, &arg)?),
             "--min-chapter" => a.min_chapter = Some(num(value(&arg)?, &arg)?),
             "--keep-takes" => a.keep_takes = true,
             "--fonts" => a.fonts = Some(value(&arg)?.into()),
@@ -280,6 +298,45 @@ fn fetch_if_url(input: &Path, dest: &Path, paths: &FfmpegPaths) -> Result<PathBu
         .map_err(|e| e.to_string())?;
     eprintln!("\nSaved {}", file.display());
     Ok(file)
+}
+
+fn run_podcast(a: &Args, paths: &FfmpegPaths) -> Result<(), String> {
+    if a.cams.len() < 2 {
+        return Err("podcast mode needs at least two cameras: --cam A.mp4 --cam B.mp4".into());
+    }
+    let output = a.output.clone().ok_or("missing -o <output.mp4>")?;
+    let mics = if a.mics.is_empty() { a.cams.clone() } else { a.mics.clone() };
+    if mics.len() != a.cams.len() {
+        return Err(format!("{} cameras but {} microphones: give one microphone per camera (or none to use the cameras' audio)", a.cams.len(), mics.len()));
+    }
+    eprintln!("Listening to {} microphones ...", mics.len());
+    let levels = podcast::mic_levels(paths, &mics).map_err(|e| e.to_string())?;
+    let mut settings = PodcastSettings::default();
+    if let Some(m) = a.min_shot {
+        settings.min_shot = m;
+    }
+    let shots = podcast::plan_shots(&levels, &settings, a.wide.is_some());
+    if shots.is_empty() {
+        return Err("no audio to follow".into());
+    }
+    for (i, _) in a.cams.iter().enumerate().chain(a.wide.iter().map(|_| (a.cams.len(), &a.cams[0]))) {
+        let air: f64 = shots.iter().filter(|s| s.camera == i).map(|s| s.end - s.start).sum();
+        let name = if i < a.cams.len() { format!("speaker {}", i + 1) } else { "wide shot".to_string() };
+        eprintln!("  {name}: {air:.1}s on air");
+    }
+    eprintln!("{} shots over {:.1}s", shots.len(), shots.last().map(|s| s.end).unwrap_or(0.0));
+    // Match the first camera's picture size.
+    let info = media::probe(paths, &a.cams[0]).map_err(|e| e.to_string())?;
+    let canvas = podcast::Canvas {
+        width: info.width.unwrap_or(1920) / 2 * 2,
+        height: info.height.unwrap_or(1080) / 2 * 2,
+        fps: info.fps.filter(|f| *f > 1.0 && *f < 121.0).unwrap_or(30.0),
+    };
+    let rig = podcast::Rig { cameras: a.cams.clone(), mics, wide: a.wide.clone() };
+    podcast::compose(paths, &rig, &shots, canvas, &output, |p| eprint!("\r  composing {:>3.0}%", p * 100.0), None)
+        .map_err(|e| e.to_string())?;
+    eprintln!("\nWrote {}", output.display());
+    Ok(())
 }
 
 fn run_chapters(a: &Args, paths: &FfmpegPaths) -> Result<(), String> {
@@ -481,6 +538,7 @@ fn run(a: Args) -> Result<(), String> {
         }
         "shorts" => run_shorts(&a, &paths),
         "chapters" => run_chapters(&a, &paths),
+        "podcast" => run_podcast(&a, &paths),
         "fetch" => {
             let link = a.input.clone().ok_or("missing link")?;
             let dest = a.output.clone().unwrap_or_else(|| PathBuf::from("."));

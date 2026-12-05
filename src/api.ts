@@ -75,6 +75,8 @@ export const api = {
     burn: BurnSettings;
     zoom: ZoomSettings;
   }) => invoke<Exported>("export", { req }),
+  composePodcast: (req: { cameras: string[]; mics: string[]; wide: string | null }) =>
+    invoke<string>("compose_podcast", { req }),
   fetchVideo: (url: string) => invoke<string>("fetch_video", { url }),
   findChapters: (req: { words: Word[]; timeline: Timeline; api_key: string | null; llm_model: string | null }) =>
     invoke<FoundChapters>("find_chapters", { req }),

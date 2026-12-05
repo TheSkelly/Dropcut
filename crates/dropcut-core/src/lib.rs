@@ -8,6 +8,7 @@
 //! * [`silence`]: finding quiet stretches and building waveform peaks
 //! * [`timeline`]: the edit decision list (what to keep, what to drop)
 //! * [`transcript`]: word-level transcripts and transcription (Whisper)
+//! * [`podcast`]: switching between speakers' cameras using their microphones
 //! * [`profanity`]: finding and masking swear words
 //! * [`chapters`]: splitting a video into titled topics (YouTube timestamps)
 //! * [`cleanup`]: finding false starts, stutters and filler words to cut
@@ -28,6 +29,7 @@ pub mod download;
 pub mod error;
 pub mod media;
 pub mod models;
+pub mod podcast;
 pub mod profanity;
 pub mod publish;
 pub mod reframe;

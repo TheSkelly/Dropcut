@@ -53,6 +53,8 @@ mockIPC(async (cmd, args: any) => {
         used_llm: !!args.req.api_key,
         note: null,
       };
+    case "compose_podcast":
+      return "/videos/test.mp4";
     case "fetch_video":
       return "/videos/test.mp4";
     case "find_shorts":

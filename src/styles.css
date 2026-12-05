@@ -891,3 +891,23 @@ input[type="color"] {
   gap: 8px;
   align-items: center;
 }
+
+.podcast-setup {
+  margin: 18px auto 0;
+  width: min(640px, 92%);
+  display: grid;
+  gap: 8px;
+  text-align: left;
+}
+.podcast-setup h3 {
+  margin: 0;
+}
+.speaker-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.speaker-row b {
+  min-width: 78px;
+}

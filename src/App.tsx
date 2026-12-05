@@ -3,6 +3,7 @@ import { api, fileName, inTauri, mediaUrl, onProgress, pickMedia, pickOutput, ty
 import { Player, type PlayerHandle } from "./components/Player";
 import { ChaptersPanel } from "./components/ChaptersPanel";
 import { useClaudeKey } from "./components/ClaudeKeyField";
+import { PodcastSetup } from "./components/PodcastSetup";
 import { ShortsPanel } from "./components/ShortsPanel";
 import { TranscriptView } from "./components/TranscriptView";
 import { Waveform } from "./components/Waveform";
@@ -458,6 +459,7 @@ export default function App() {
             )}
             <small className="muted">Only use videos you own or have permission to use.</small>
           </div>
+          <PodcastSetup busy={!!busy} run={run} onDone={(p) => void openPath(p)} />
           {appInfo && (
             <p className="muted small">
               DropCut {appInfo.version} · Speech engine: {appInfo.gpu_backend}
