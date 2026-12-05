@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::timeline::Span;
 
-const FRAME_SECS: f64 = 0.010;
+/// Length of one loudness frame, seconds.
+pub const FRAME_SECS: f64 = 0.010;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(default)]

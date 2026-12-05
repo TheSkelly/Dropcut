@@ -14,7 +14,7 @@ export function merge(spans: Span[]): Span[] {
   return out;
 }
 
-const isCut = (k: RegionKind) => k === "silence" || k === "manual";
+const isCut = (k: RegionKind) => k === "silence" || k === "manual" || k === "bad_take";
 
 export function cuts(t: Timeline): Span[] {
   return merge(t.regions.filter((r) => r.active && isCut(r.kind)).map((r) => r.span));

@@ -5,7 +5,7 @@ export interface Span {
   end: number;
 }
 
-export type RegionKind = "silence" | "manual" | "profanity";
+export type RegionKind = "silence" | "manual" | "profanity" | "bad_take";
 
 export interface Region {
   id: number;
@@ -50,6 +50,14 @@ export interface SilenceSettings {
 }
 
 export type CensorMode = "mute" | "bleep";
+
+export interface CleanupSettings {
+  enabled: boolean;
+  retakes: boolean;
+  stutters: boolean;
+  fillers: boolean;
+  max_gap: number;
+}
 
 export interface ProfanitySettings {
   enabled: boolean;
@@ -169,6 +177,7 @@ export interface Progress {
 export interface Settings {
   silence: SilenceSettings;
   profanity: ProfanitySettings;
+  cleanup: CleanupSettings;
   captions: CaptionSettings;
   render: RenderSettings;
   burn: BurnSettings;
@@ -176,12 +185,15 @@ export interface Settings {
   model: string;
   language: string;
   useGpu: boolean;
+  /** Keep ums and false starts in the transcript so they can be cut. */
+  verbatim: boolean;
   writeSrt: boolean;
 }
 
 export const defaultSettings: Settings = {
   silence: { threshold_db: null, min_silence: 0.5, pad_before: 0.12, pad_after: 0.18 },
   profanity: { enabled: true, mode: "mute", extra_words: [], allowed_words: [], padding: 0.04 },
+  cleanup: { enabled: true, retakes: true, stutters: true, fillers: true, max_gap: 10 },
   captions: { max_chars: 32, max_words: 6, max_duration: 3, break_on_gap: 0.6, uppercase: false, mask_profanity: true },
   render: { encoder: "auto", quality: "high", censor_mode: "mute" },
   burn: { enabled: false, style: "highlight", position: "raised", size: 1, highlight: "#FFD23F" },
@@ -189,5 +201,6 @@ export const defaultSettings: Settings = {
   model: "large-v3-turbo-q5_0",
   language: "auto",
   useGpu: true,
+  verbatim: true,
   writeSrt: true,
 };

@@ -54,6 +54,7 @@ export function Waveform({ peaks, timeline, currentTime, onSeek, onToggleRegion 
       waveCut: cssVar("--wave-cut"),
       silence: cssVar("--cut"),
       manual: cssVar("--manual"),
+      badTake: cssVar("--badtake"),
       profanity: cssVar("--censor"),
       off: cssVar("--off"),
     };
@@ -86,7 +87,8 @@ export function Waveform({ peaks, timeline, currentTime, onSeek, onToggleRegion 
     for (const r of timeline.regions) {
       const x = r.span.start * pxPerSec;
       const w = Math.max(2, (r.span.end - r.span.start) * pxPerSec);
-      const color = r.kind === "silence" ? colors.silence : r.kind === "manual" ? colors.manual : colors.profanity;
+      const color =
+        r.kind === "silence" ? colors.silence : r.kind === "manual" ? colors.manual : r.kind === "bad_take" ? colors.badTake : colors.profanity;
       if (r.active) {
         ctx.globalAlpha = r.kind === "profanity" ? 0.45 : 0.28;
         ctx.fillStyle = color;
@@ -130,12 +132,12 @@ export function Waveform({ peaks, timeline, currentTime, onSeek, onToggleRegion 
     <div className="waveform">
       <div className="waveform-toolbar">
         <span className="legend">
-          <i className="sw cut" /> Silence <i className="sw manual" /> Your cuts <i className="sw censor" /> Censored{" "}
+          <i className="sw cut" /> Silence <i className="sw manual" /> Your cuts <i className="sw badtake" /> Bad takes <i className="sw censor" /> Censored{" "}
           <i className="sw off" /> Kept
         </span>
         <span className="hint">
           {hover
-            ? `${hover.kind === "profanity" ? `“${hover.label ?? "word"}”` : hover.kind === "silence" ? "Pause" : "Cut"} ${formatTime(
+            ? `${hover.kind === "profanity" ? `“${hover.label ?? "word"}”` : hover.kind === "silence" ? "Pause" : hover.kind === "bad_take" ? (hover.label ?? "Bad take") : "Cut"} ${formatTime(
                 hover.span.start,
               )}, ${(hover.span.end - hover.span.start).toFixed(2)}s. Click to ${hover.active ? "keep it" : "remove it again"}`
             : "Click a highlighted region to keep or remove it. Click elsewhere to jump there."}

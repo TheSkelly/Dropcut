@@ -9,10 +9,12 @@ import type {
   ZoomSegment,
   ZoomSettings,
   CaptionSettings,
+  CleanupSettings,
   Cue,
   FoundShorts,
   ShortCandidate,
   ShortsSettings,
+  Span,
   MediaInfo,
   ProfanitySettings,
   Progress,
@@ -53,12 +55,15 @@ export const api = {
     model: string;
     language: string | null;
     use_gpu: boolean;
+    verbatim: boolean;
     silence: SilenceSettings;
     profanity: ProfanitySettings;
     timeline: Timeline;
   }) => invoke<{ transcript: Transcript; timeline: Timeline }>("transcribe", { req }),
   findProfanity: (timeline: Timeline, words: Word[], profanity: ProfanitySettings) =>
     invoke<Timeline>("find_profanity", { timeline, words, profanity }),
+  findBadTakes: (timeline: Timeline, words: Word[], cleanup: CleanupSettings) =>
+    invoke<Timeline>("find_bad_takes", { timeline, words, cleanup }),
   export: (req: {
     output: string;
     timeline: Timeline;
@@ -90,6 +95,8 @@ export const api = {
     follow_face: boolean;
     title_card: boolean;
     split_screen: boolean;
+    cuts: Span[];
+    clean_takes: boolean;
   }) => invoke<Exported>("export_short", { req }),
   previewZoom: (timeline: Timeline, words: Word[], captions: CaptionSettings, zoom: ZoomSettings) =>
     invoke<ZoomSegment[]>("preview_zoom", { timeline, words, captions, zoom }),

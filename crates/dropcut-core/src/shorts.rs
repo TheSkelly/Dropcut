@@ -422,11 +422,40 @@ pub fn title_card(pick: &ShortCandidate, output_duration: f64) -> Option<crate::
 /// Timeline for one short: everything outside the pick is cut, and pauses
 /// inside it are tightened using the whole video's detected `silences`.
 pub fn clip_timeline(duration: f64, pick: &ShortCandidate, silences: &[Span]) -> Timeline {
+    clip_timeline_with(duration, pick, silences, &[])
+}
+
+/// Like [`clip_timeline`], and also removes `user_cuts`: ranges the user deleted by
+/// hand in the editor's transcript, so those edits carry over to the short.
+pub fn clip_timeline_with(duration: f64, pick: &ShortCandidate, silences: &[Span], user_cuts: &[Span]) -> Timeline {
     let mut t = Timeline::new(duration);
     t.add(RegionKind::Manual, Span::new(0.0, pick.start), None);
     t.add(RegionKind::Manual, Span::new(pick.end, duration), None);
+    for c in user_cuts {
+        if c.end > pick.start && c.start < pick.end {
+            t.add(RegionKind::Manual, *c, None);
+        }
+    }
     t.replace_kind(RegionKind::Silence, silences.iter().map(|s| (*s, None)));
     t
+}
+
+/// Cut false starts, stutters and fillers found inside the pick.
+/// `levels` (10 ms loudness frames of the whole video), when available, lets the
+/// cuts land in real pauses instead of at the recogniser's rough word edges.
+pub fn apply_cleanup(
+    timeline: &mut Timeline,
+    words: &[Word],
+    pick: &ShortCandidate,
+    settings: &crate::cleanup::CleanupSettings,
+    levels: Option<&[f32]>,
+) {
+    let inside: Vec<Word> = words.iter().filter(|w| w.start >= pick.start && w.end <= pick.end).cloned().collect();
+    let cuts = match levels {
+        Some(l) => crate::cleanup::find_snapped(&inside, settings, l),
+        None => crate::cleanup::find(&inside, settings),
+    };
+    timeline.replace_kind(RegionKind::BadTake, cuts);
 }
 
 /// Punchy caption grouping for vertical video: a few big words at a time.
@@ -778,6 +807,28 @@ mod tests {
         assert!(title_card(&c, 3.0).is_none());
         assert_eq!(title_card(&c, 5.0).unwrap().end, 2.5, "never more than half a short clip");
         assert!(title_card(&cand("", "", "llm"), 30.0).is_none());
+    }
+
+    #[test]
+    fn user_cuts_and_cleanup_carry_into_the_short() {
+        let pick = cand("T", "H", "llm"); // 0..30
+        let t = clip_timeline_with(100.0, &pick, &[], &[Span::new(5.0, 7.0), Span::new(50.0, 60.0)]);
+        assert!((t.output_duration() - 28.0).abs() < 1e-6, "user cut inside applies, the one outside is irrelevant");
+
+        let mut t = clip_timeline(100.0, &pick, &[]);
+        let words: Vec<Word> = "so the first mistake is the first mistake is pricing"
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, w)| Word { text: w.into(), start: 10.0 + i as f64 * 0.4, end: 10.35 + i as f64 * 0.4, confidence: 1.0 })
+            .collect();
+        apply_cleanup(&mut t, &words, &pick, &crate::cleanup::CleanupSettings::default(), None);
+        assert_eq!(t.regions.iter().filter(|r| r.kind == RegionKind::BadTake).count(), 1);
+        assert!(t.output_duration() < 28.5, "the false start is gone: {}", t.output_duration());
+        // Words outside the pick are never analysed.
+        let mut t2 = clip_timeline(100.0, &pick, &[]);
+        let far: Vec<Word> = words.iter().map(|w| Word { start: w.start + 60.0, end: w.end + 60.0, ..w.clone() }).collect();
+        apply_cleanup(&mut t2, &far, &pick, &crate::cleanup::CleanupSettings::default(), None);
+        assert!(t2.regions.iter().all(|r| r.kind != RegionKind::BadTake));
     }
 
     #[test]

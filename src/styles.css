@@ -20,6 +20,7 @@
   --wave-cut: #c4c4ce;
   --cut: #e8552f;
   --manual: #7a4fd6;
+  --badtake: #1a8f8f;
   --censor: #d9a400;
   --off: #9a9aa8;
   --screen: #0d0d10;
@@ -44,6 +45,7 @@
     --wave-cut: #44444f;
     --cut: #ff6a42;
     --manual: #a582ff;
+    --badtake: #2fc4c4;
     --censor: #f5c518;
     --off: #6a6a78;
     color-scheme: dark;
@@ -866,4 +868,12 @@ input[type="color"] {
 .link-row input {
   flex: 1;
   min-width: 0;
+}
+
+.sw.badtake {
+  background: var(--badtake);
+}
+
+.check.sub {
+  margin-left: 22px;
 }

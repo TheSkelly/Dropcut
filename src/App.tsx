@@ -38,6 +38,7 @@ function loadSettings(): Settings {
       ...s,
       silence: { ...defaultSettings.silence, ...s.silence },
       profanity: { ...defaultSettings.profanity, ...s.profanity },
+      cleanup: { ...defaultSettings.cleanup, ...s.cleanup },
       captions: { ...defaultSettings.captions, ...s.captions },
       render: { ...defaultSettings.render, ...s.render },
       burn: { ...defaultSettings.burn, ...s.burn },
@@ -205,6 +206,7 @@ export default function App() {
         model: settings.model,
         language: settings.language === "auto" ? null : settings.language,
         use_gpu: settings.useGpu,
+        verbatim: settings.verbatim,
         silence: settings.silence,
         profanity: settings.profanity,
         timeline,
@@ -226,6 +228,18 @@ export default function App() {
       .catch((e) => setError(String(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profanityKey]);
+
+  // Find false starts, stutters and fillers when the transcript or the switches change.
+  const cleanupKey = JSON.stringify(settings.cleanup);
+  const transcriptId = transcript ? `${transcript.words.length}:${transcript.words[0]?.start ?? 0}` : "";
+  useEffect(() => {
+    if (!transcript) return;
+    api
+      .findBadTakes(timeline, transcript.words, settings.cleanup)
+      .then(setTimeline)
+      .catch((e) => setError(String(e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cleanupKey, transcriptId]);
 
   const editWord = (i: number, text: string) => {
     if (!transcript) return;
@@ -319,6 +333,7 @@ export default function App() {
   const activeSilences = silenceRegions.filter((r) => r.active);
   const profanityRegions = timeline.regions.filter((r) => r.kind === "profanity");
   const manualRegions = timeline.regions.filter((r) => r.kind === "manual" && r.active);
+  const badTakeRegions = timeline.regions.filter((r) => r.kind === "bad_take");
   const saved = (info?.duration ?? 0) - outDur;
 
   // ------------------------------------------------------------ render
@@ -597,6 +612,10 @@ export default function App() {
                 <input type="checkbox" checked={settings.useGpu} onChange={(e) => update("useGpu", e.target.checked)} />
                 Use GPU ({appInfo?.gpu_backend ?? "…"})
               </label>
+              <label className="check" title="Whisper normally tidies away ums and restarts. Keeping them lets DropCut find and cut them.">
+                <input type="checkbox" checked={settings.verbatim} onChange={(e) => update("verbatim", e.target.checked)} />
+                Keep ums and false starts (so they can be cut)
+              </label>
               <button className="primary wide" disabled={!!busy} onClick={transcribe}>
                 {transcript ? "Transcribe again" : selectedModel && !selectedModel.downloaded ? "Download model & transcribe" : "Transcribe"}
               </button>
@@ -755,6 +774,46 @@ export default function App() {
 
             <section className="panel">
               <div className="panel-head">
+                <h2>Bad takes</h2>
+                {transcript && <span className="badge">{badTakeRegions.filter((r) => r.active).length} cut</span>}
+              </div>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={settings.cleanup.enabled}
+                  onChange={(e) => update("cleanup", { ...settings.cleanup, enabled: e.target.checked })}
+                />
+                Cut false starts, stutters and fillers
+              </label>
+              {settings.cleanup.enabled && (
+                <>
+                  {(
+                    [
+                      ["retakes", "False starts (a phrase said twice)"],
+                      ["stutters", 'Stutters ("I I think")'],
+                      ["fillers", 'Filler words ("um", "uh")'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="check sub">
+                      <input
+                        type="checkbox"
+                        checked={settings.cleanup[key]}
+                        onChange={(e) => update("cleanup", { ...settings.cleanup, [key]: e.target.checked })}
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </>
+              )}
+              {!transcript && <p className="muted">Transcribe the video to find them.</p>}
+              {transcript && settings.cleanup.enabled && badTakeRegions.length === 0 && (
+                <p className="muted">None found. The speech engine often tidies these away.</p>
+              )}
+              {badTakeRegions.length > 0 && <small className="muted">Click a teal region on the waveform to keep it after all.</small>}
+            </section>
+
+            <section className="panel">
+              <div className="panel-head">
                 <h2>Profanity</h2>
                 {transcript && <span className="badge">{profanityRegions.filter((r) => r.active).length} censored</span>}
               </div>
@@ -815,6 +874,7 @@ export default function App() {
                 info={info}
                 words={words}
                 settings={settings}
+                userCuts={manualRegions.map((r) => r.span)}
                 busy={!!busy}
                 run={run}
                 onSeek={seek}

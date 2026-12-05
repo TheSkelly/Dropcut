@@ -46,11 +46,13 @@ pub enum RegionKind {
     Manual,
     /// A swear word. Kept, but muted or bleeped.
     Profanity,
+    /// A false start, stutter or filler word found in the transcript. Removed.
+    BadTake,
 }
 
 impl RegionKind {
     pub fn is_cut(self) -> bool {
-        matches!(self, RegionKind::Silence | RegionKind::Manual)
+        matches!(self, RegionKind::Silence | RegionKind::Manual | RegionKind::BadTake)
     }
 }
 

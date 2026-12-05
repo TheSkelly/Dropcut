@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dropcut_core::burn::{self, BurnSettings, CaptionStyle};
+use dropcut_core::cleanup::{self, CleanupSettings};
 use dropcut_core::captions::{self, CaptionSettings};
 use dropcut_core::media::{self, FfmpegPaths};
 use dropcut_core::profanity::{self, CensorMode, ProfanitySettings};
@@ -38,6 +39,8 @@ OPTIONS:
   --keep-silences          Don't remove silences
   --no-captions            Skip speech recognition entirely
   --no-profanity           Don't censor swear words
+  --verbatim               Keep ums and false starts in the transcript (automatic with --bad-takes and for shorts)
+  --bad-takes              Also cut false starts, stutters and filler words (uses the transcript)
   --bleep                  Bleep swear words instead of muting
   --encoder <name>         auto | x264 | nvenc | videotoolbox
   --cpu                    Don't use the GPU for speech recognition
@@ -53,6 +56,7 @@ SHORTS OPTIONS (dropcut shorts; <input> may be a web link):
   --prompt <text>          What you want, e.g. 'every time pricing comes up' (Claude, or keyword match offline)
   --words <words.json>     Reuse a transcript from `dropcut transcribe` (skips speech recognition)
   --focus-x <0..1>         Crop position when no face is found (default 0.5 = centre)
+  --keep-takes             Keep false starts, stutters and fillers in shorts (default: cut them)
   --no-title               Don't show the title card at the start of each clip
   --no-split               With two people on screen, don't stack them; follow one
   --no-follow              Don't follow the speaker's face; use a fixed crop
@@ -85,6 +89,9 @@ struct Args {
     no_follow: bool,
     no_split: bool,
     no_title: bool,
+    bad_takes: bool,
+    verbatim: bool,
+    keep_takes: bool,
     llm_model: Option<String>,
     list_only: bool,
 }
@@ -133,6 +140,9 @@ fn parse_args() -> Result<Args, String> {
             "--no-follow" => a.no_follow = true,
             "--no-split" => a.no_split = true,
             "--no-title" => a.no_title = true,
+            "--bad-takes" => a.bad_takes = true,
+            "--verbatim" => a.verbatim = true,
+            "--keep-takes" => a.keep_takes = true,
             "--fonts" => a.fonts = Some(value(&arg)?.into()),
             "--zoom" => {
                 // Optional numeric amount right after the flag.
@@ -215,7 +225,8 @@ fn download_model(_id: &str) -> Result<(), String> {
 
 fn transcribe_file(samples: &[f32], a: &Args) -> Result<Transcript, String> {
     let model = resolve_model(a.model.as_deref())?;
-    let opts = TranscribeOptions { language: a.language.clone(), use_gpu: !a.cpu, ..Default::default() };
+    let verbatim = a.verbatim || a.bad_takes || (a.command == "shorts" && !a.keep_takes);
+    let opts = TranscribeOptions { language: a.language.clone(), use_gpu: !a.cpu, verbatim, ..Default::default() };
     eprintln!("Transcribing with {} ...", model.display());
     let t = transcript::transcribe(&model, samples, &opts, |p| eprint!("\r  {p}%"), None).map_err(|e| e.to_string())?;
     eprintln!("\r  done, {} words ({})", t.words.len(), t.language.as_deref().unwrap_or("?"));
@@ -338,6 +349,9 @@ fn run_shorts(a: &Args, paths: &FfmpegPaths) -> Result<(), String> {
         // Everything outside the pick is cut; pauses inside it are tightened.
         let silences = if a.keep_silences { Vec::new() } else { analysis.silences.clone() };
         let mut timeline = shorts::clip_timeline(info.duration, c, &silences);
+        if !a.keep_takes {
+            shorts::apply_cleanup(&mut timeline, &transcript.words, c, &CleanupSettings::default(), Some(&levels));
+        }
         timeline.replace_kind(RegionKind::Profanity, profanity::find(&transcript.words, &a.profanity));
 
         let mut vertical = Vertical { focus_x: a.focus_x, ..Default::default() };
@@ -463,6 +477,10 @@ fn run(a: Args) -> Result<(), String> {
             };
             if let Some(t) = &transcript {
                 timeline.replace_kind(RegionKind::Profanity, profanity::find(&t.words, &a.profanity));
+                if a.bad_takes {
+                    timeline.replace_kind(RegionKind::BadTake, cleanup::find_snapped(&t.words, &CleanupSettings::default(), &levels));
+                    eprintln!("{} false starts, stutters and fillers cut", timeline.regions.iter().filter(|r| r.kind == RegionKind::BadTake).count());
+                }
             }
 
             eprintln!(

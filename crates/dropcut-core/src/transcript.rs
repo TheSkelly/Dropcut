@@ -62,13 +62,26 @@ pub struct TranscribeOptions {
     pub language: Option<String>,
     pub use_gpu: bool,
     pub threads: usize,
+    /// Keep ums, stutters and false starts in the transcript. Whisper normally tidies
+    /// them away, which leaves nothing to find (and cut) later. Only used for English
+    /// or auto-detected language, since the priming text is English.
+    pub verbatim: bool,
 }
 
 impl Default for TranscribeOptions {
     fn default() -> Self {
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
-        Self { language: None, use_gpu: true, threads }
+        Self { language: None, use_gpu: true, threads, verbatim: false }
     }
+}
+
+/// Priming text that makes Whisper write disfluencies down instead of cleaning them up.
+pub const VERBATIM_PROMPT: &str =
+    "Umm, let me think, like, hmm. So the, the first thing is, uh, I I think we should, we should start over. Okay.";
+
+/// Whether the verbatim prompt applies for this language setting.
+pub fn use_verbatim_prompt(options: &TranscribeOptions) -> bool {
+    options.verbatim && matches!(options.language.as_deref(), None | Some("en") | Some("auto"))
 }
 
 /// Raw token as produced by the recogniser, before being joined into words.
@@ -276,6 +289,9 @@ mod whisper_impl {
         params.set_n_threads(options.threads as i32);
         params.set_language(Some(options.language.as_deref().unwrap_or("auto")));
         params.set_token_timestamps(true);
+        if use_verbatim_prompt(options) {
+            params.set_initial_prompt(VERBATIM_PROMPT);
+        }
         params.set_print_special(false);
         params.set_print_progress(false);
         params.set_print_realtime(false);
@@ -440,5 +456,14 @@ mod tests {
     fn normalizes_for_matching() {
         assert_eq!(normalize("Don't!"), "dont");
         assert_eq!(normalize("F*CK"), "fck");
+    }
+
+    #[test]
+    fn verbatim_prompt_only_for_english_or_auto() {
+        let on = |lang: Option<&str>| use_verbatim_prompt(&TranscribeOptions { language: lang.map(String::from), verbatim: true, ..Default::default() });
+        assert!(on(None) && on(Some("en")) && on(Some("auto")));
+        assert!(!on(Some("es")) && !on(Some("ja")));
+        assert!(!use_verbatim_prompt(&TranscribeOptions::default()), "off unless asked for");
+        assert!(VERBATIM_PROMPT.contains("uh") && VERBATIM_PROMPT.to_lowercase().contains("i i"));
     }
 }

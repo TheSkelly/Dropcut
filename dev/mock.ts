@@ -32,6 +32,8 @@ mockIPC(async (cmd, args: any) => {
       return null;
     case "transcribe":
       return fixture.transcribed;
+    case "find_bad_takes":
+      return args.timeline;
     case "find_profanity":
       return args.timeline;
     case "preview_captions":

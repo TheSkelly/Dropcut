@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dropcut_core::burn::{self, BurnSettings};
+use dropcut_core::cleanup::{self, CleanupSettings};
 use dropcut_core::download;
 use dropcut_core::captions::{self, CaptionSettings};
 use dropcut_core::media::{self, FfmpegPaths, MediaInfo};
@@ -240,6 +241,9 @@ struct TranscribeRequest {
     silence: SilenceSettings,
     profanity: ProfanitySettings,
     timeline: Timeline,
+    /// Keep ums and false starts in the transcript so they can be cut.
+    #[serde(default)]
+    verbatim: bool,
 }
 
 #[derive(Serialize)]
@@ -264,6 +268,7 @@ async fn transcribe(app: AppHandle, state: State<'_, AppState>, req: TranscribeR
     let opts = TranscribeOptions {
         language: req.language.filter(|l| !l.is_empty() && l != "auto"),
         use_gpu: req.use_gpu,
+        verbatim: req.verbatim,
         ..Default::default()
     };
     emit(&app, "transcribe", Some(0.0), "Loading speech model");
@@ -288,6 +293,19 @@ async fn transcribe(app: AppHandle, state: State<'_, AppState>, req: TranscribeR
 fn find_profanity(timeline: Timeline, words: Vec<transcript::Word>, profanity: ProfanitySettings) -> Timeline {
     let mut timeline = timeline;
     timeline.replace_kind(RegionKind::Profanity, profanity::find(&words, &profanity));
+    timeline
+}
+
+/// Find false starts, stutters and fillers; replaces any earlier bad-take regions.
+#[tauri::command]
+fn find_bad_takes(state: State<'_, AppState>, timeline: Timeline, words: Vec<transcript::Word>, cleanup: CleanupSettings) -> Timeline {
+    let mut timeline = timeline;
+    // Snap cuts into real pauses when the file's audio is loaded (word timings alone are rough).
+    let found = match state.loaded.lock().unwrap().as_ref() {
+        Some(l) => cleanup::find_snapped(&words, &cleanup, &l.levels),
+        None => cleanup::find(&words, &cleanup),
+    };
+    timeline.replace_kind(RegionKind::BadTake, found);
     timeline
 }
 
@@ -479,6 +497,12 @@ struct ExportShortRequest {
     /// Stack two people in a split-screen when both are on camera.
     #[serde(default = "yes")]
     split_screen: bool,
+    /// Source ranges the user deleted by hand in the editor; they carry over to the short.
+    #[serde(default)]
+    cuts: Vec<dropcut_core::Span>,
+    /// Cut false starts, stutters and fillers inside the short.
+    #[serde(default = "yes")]
+    clean_takes: bool,
 }
 
 fn yes() -> bool {
@@ -511,7 +535,10 @@ async fn export_short(app: AppHandle, state: State<'_, AppState>, req: ExportSho
         emit(&a, "export", Some(0.0), "Starting export");
 
         let silences = if req.tighten { silence::detect_from_levels(&levels, &req.silence).silences } else { Vec::new() };
-        let mut timeline = shorts::clip_timeline(info.duration, &req.pick, &silences);
+        let mut timeline = shorts::clip_timeline_with(info.duration, &req.pick, &silences, &req.cuts);
+        if req.clean_takes {
+            shorts::apply_cleanup(&mut timeline, &req.words, &req.pick, &CleanupSettings::default(), Some(&levels));
+        }
         timeline.replace_kind(RegionKind::Profanity, profanity::find(&req.words, &req.profanity));
 
         let mut vertical = Vertical { focus_x: req.focus_x.clamp(0.0, 1.0), ..Default::default() };
@@ -615,6 +642,7 @@ pub fn run() {
             download_model,
             transcribe,
             find_profanity,
+            find_bad_takes,
             export,
             fetch_video,
             find_shorts,

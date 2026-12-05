@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, fileName, joinPath, pickFolder } from "../api";
 import { formatTime } from "../timeline";
-import type { MediaInfo, Progress, Settings, ShortCandidate, Word } from "../types";
+import type { MediaInfo, Progress, Settings, ShortCandidate, Span, Word } from "../types";
 
 type Run = <T>(task: Progress["task"], message: string, fn: () => Promise<T>) => Promise<T | undefined>;
 
@@ -9,6 +9,8 @@ interface Props {
   info: MediaInfo;
   words: Word[];
   settings: Settings;
+  /** Ranges deleted by hand in the transcript editor; they carry over to each short. */
+  userCuts: Span[];
   busy: boolean;
   run: Run;
   onSeek: (t: number) => void;
@@ -21,7 +23,7 @@ function slug(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "short";
 }
 
-export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }: Props) {
+export function ShortsPanel({ info, words, settings, userCuts, busy, run, onSeek, onDone }: Props) {
   const [count, setCount] = useState(5);
   const [minLen, setMinLen] = useState(20);
   const [maxLen, setMaxLen] = useState(75);
@@ -30,6 +32,7 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
   const [brief, setBrief] = useState("");
   const [titleCard, setTitleCard] = useState(true);
   const [split, setSplit] = useState(true);
+  const [cleanTakes, setCleanTakes] = useState(true);
   const [tighten, setTighten] = useState(true);
   const [apiKey, setApiKey] = useState("");
   const [remember, setRemember] = useState(false);
@@ -109,6 +112,8 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
           follow_face: follow,
           title_card: titleCard,
           split_screen: split,
+          cuts: userCuts,
+          clean_takes: cleanTakes,
         }),
       );
       if (!r) return; // cancelled or failed; the error banner explains
@@ -180,6 +185,10 @@ export function ShortsPanel({ info, words, settings, busy, run, onSeek, onDone }
           <label className="check">
             <input type="checkbox" checked={titleCard} onChange={(e) => setTitleCard(e.target.checked)} />
             Title card for the first 3 seconds (not in split-screen)
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={cleanTakes} onChange={(e) => setCleanTakes(e.target.checked)} />
+            Cut false starts, stutters and fillers
           </label>
           <label className="check">
             <input type="checkbox" checked={tighten} onChange={(e) => setTighten(e.target.checked)} />
