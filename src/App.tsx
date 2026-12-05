@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, fileName, inTauri, mediaUrl, onProgress, pickMedia, pickOutput, type Exported } from "./api";
 import { Player, type PlayerHandle } from "./components/Player";
+import { ChaptersPanel } from "./components/ChaptersPanel";
+import { useClaudeKey } from "./components/ClaudeKeyField";
 import { ShortsPanel } from "./components/ShortsPanel";
 import { TranscriptView } from "./components/TranscriptView";
 import { Waveform } from "./components/Waveform";
@@ -88,6 +90,7 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [dragOver, setDragOver] = useState(false);
   const [link, setLink] = useState("");
+  const claude = useClaudeKey();
   const player = useRef<PlayerHandle>(null);
 
   const words = useMemo(() => transcript?.words ?? [], [transcript]);
@@ -807,7 +810,7 @@ export default function App() {
               )}
               {!transcript && <p className="muted">Transcribe the video to find them.</p>}
               {transcript && settings.cleanup.enabled && badTakeRegions.length === 0 && (
-                <p className="muted">None found. The speech engine often tidies these away.</p>
+                <p className="muted">None found. If you expected some, tick "Keep ums and false starts" under Transcribe and transcribe again: the speech engine otherwise tidies them away.</p>
               )}
               {badTakeRegions.length > 0 && <small className="muted">Click a teal region on the waveform to keep it after all.</small>}
             </section>
@@ -870,11 +873,24 @@ export default function App() {
             </section>
 
             {info && (
+              <ChaptersPanel
+                info={info}
+                words={words}
+                timeline={timeline}
+                claude={claude}
+                busy={!!busy}
+                run={run}
+                onSeek={seek}
+              />
+            )}
+
+            {info && (
               <ShortsPanel
                 info={info}
                 words={words}
                 settings={settings}
                 userCuts={manualRegions.map((r) => r.span)}
+                claude={claude}
                 busy={!!busy}
                 run={run}
                 onSeek={seek}

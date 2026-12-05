@@ -168,6 +168,20 @@ export interface FoundShorts {
   note: string | null;
 }
 
+export interface PlacedChapter {
+  title: string;
+  /** Position in the edited video. */
+  output_start: number;
+  /** Position in the original video (for seeking the player). */
+  source_start: number;
+}
+
+export interface FoundChapters {
+  chapters: PlacedChapter[];
+  used_llm: boolean;
+  note: string | null;
+}
+
 export interface Progress {
   task: "open" | "download" | "transcribe" | "export";
   value: number | null;

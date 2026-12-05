@@ -42,6 +42,17 @@ mockIPC(async (cmd, args: any) => {
       return args.zoom.enabled ? [{ start: 2.9, end: 6.0, scale: args.zoom.amount }] : [];
     case "export":
       return { output: "/videos/test (DropCut).mp4", srt: "/videos/test (DropCut).srt", encoder: "nvenc", duration: 9.8 };
+    case "find_chapters":
+      return {
+        chapters: [
+          { title: "Intro", output_start: 0, source_start: 0 },
+          { title: "Why pricing is hard", output_start: 34, source_start: 34 },
+          { title: "Hiring slowly", output_start: 71, source_start: 75 },
+          { title: "Support as a lesson", output_start: 118, source_start: 124 },
+        ],
+        used_llm: !!args.req.api_key,
+        note: null,
+      };
     case "fetch_video":
       return "/videos/test.mp4";
     case "find_shorts":

@@ -11,6 +11,7 @@ import type {
   CaptionSettings,
   CleanupSettings,
   Cue,
+  FoundChapters,
   FoundShorts,
   ShortCandidate,
   ShortsSettings,
@@ -75,6 +76,8 @@ export const api = {
     zoom: ZoomSettings;
   }) => invoke<Exported>("export", { req }),
   fetchVideo: (url: string) => invoke<string>("fetch_video", { url }),
+  findChapters: (req: { words: Word[]; timeline: Timeline; api_key: string | null; llm_model: string | null }) =>
+    invoke<FoundChapters>("find_chapters", { req }),
   findShorts: (req: {
     words: Word[];
     duration: number;

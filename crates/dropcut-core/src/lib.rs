@@ -9,6 +9,7 @@
 //! * [`timeline`]: the edit decision list (what to keep, what to drop)
 //! * [`transcript`]: word-level transcripts and transcription (Whisper)
 //! * [`profanity`]: finding and masking swear words
+//! * [`chapters`]: splitting a video into titled topics (YouTube timestamps)
 //! * [`cleanup`]: finding false starts, stutters and filler words to cut
 //! * [`captions`]: grouping words into caption lines and writing SRT
 //! * [`burn`]: animated captions burned into the video (ASS)
@@ -22,6 +23,7 @@
 pub mod burn;
 pub mod cleanup;
 pub mod captions;
+pub mod chapters;
 pub mod download;
 pub mod error;
 pub mod media;

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use dropcut_core::burn::{self, BurnSettings, CaptionStyle};
+use dropcut_core::chapters::{self, ChapterSettings};
 use dropcut_core::cleanup::{self, CleanupSettings};
 use dropcut_core::captions::{self, CaptionSettings};
 use dropcut_core::media::{self, FfmpegPaths};
@@ -24,6 +25,7 @@ USAGE:
   dropcut analyze <input> [options]           Show what would be cut (JSON)
   dropcut transcribe <input> [-o words.json]  Word-level transcript
   dropcut shorts <input> -o <folder> [opts]   Find the best moments and export vertical clips
+  dropcut chapters <input> [-o chapters.txt]  Chapter list for a YouTube description (needs a transcript)
   dropcut fetch <link> [-o folder]            Download a video from a link (needs yt-dlp installed)
   dropcut models                              List speech models
   dropcut download <model>                    Download a speech model
@@ -48,6 +50,10 @@ OPTIONS:
                            clean | highlight | pop | karaoke
   --fonts <dir>            Caption font folder (default: next to dropcut)
   --zoom [amount]          Automatic punch-in zooms (default 1.15)
+
+CHAPTERS OPTIONS (dropcut chapters):
+  --min-chapter <secs>     Shortest chapter (default 45)
+  --words <words.json>     Reuse a transcript; ANTHROPIC_API_KEY lets Claude write the titles
 
 SHORTS OPTIONS (dropcut shorts; <input> may be a web link):
   --count <n>              How many clips (default 5)
@@ -92,6 +98,7 @@ struct Args {
     bad_takes: bool,
     verbatim: bool,
     keep_takes: bool,
+    min_chapter: Option<f64>,
     llm_model: Option<String>,
     list_only: bool,
 }
@@ -142,6 +149,7 @@ fn parse_args() -> Result<Args, String> {
             "--no-title" => a.no_title = true,
             "--bad-takes" => a.bad_takes = true,
             "--verbatim" => a.verbatim = true,
+            "--min-chapter" => a.min_chapter = Some(num(value(&arg)?, &arg)?),
             "--keep-takes" => a.keep_takes = true,
             "--fonts" => a.fonts = Some(value(&arg)?.into()),
             "--zoom" => {
@@ -272,6 +280,51 @@ fn fetch_if_url(input: &Path, dest: &Path, paths: &FfmpegPaths) -> Result<PathBu
         .map_err(|e| e.to_string())?;
     eprintln!("\nSaved {}", file.display());
     Ok(file)
+}
+
+fn run_chapters(a: &Args, paths: &FfmpegPaths) -> Result<(), String> {
+    let input = a.input.clone().ok_or("missing input file")?;
+    let info = media::probe(paths, &input).map_err(|e| e.to_string())?;
+    let words = match &a.words_file {
+        Some(p) => {
+            let text = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
+            serde_json::from_str::<Transcript>(&text).map_err(|e| format!("{}: {e}", p.display()))?.words
+        }
+        None => {
+            eprintln!("Decoding audio ({:.1}s) ...", info.duration);
+            let samples = media::decode_audio(paths, &input).map_err(|e| e.to_string())?;
+            let levels = silence::frame_levels_db(&samples, media::ANALYSIS_RATE);
+            let analysis = silence::detect_from_levels(&levels, &a.silence);
+            let mut t = transcribe_file(&samples, a)?;
+            transcript::align_to_speech(&mut t.words, &silence::speech_spans(&levels, analysis.threshold_db, 0.25));
+            t.words
+        }
+    };
+    let settings = ChapterSettings { min_seconds: a.min_chapter.unwrap_or(ChapterSettings::default().min_seconds), ..Default::default() };
+    let mut found: Option<Vec<chapters::Chapter>> = None;
+    #[cfg(feature = "whisper")]
+    if let Ok(key) = std::env::var("ANTHROPIC_API_KEY") {
+        if !key.trim().is_empty() {
+            let model = a.llm_model.as_deref().unwrap_or("claude-sonnet-5-5");
+            eprintln!("Asking Claude ({model}) for chapters ...");
+            match chapters::find_with_llm(&words, info.duration, &settings, key.trim(), model) {
+                Ok(c) if !c.is_empty() => found = Some(c),
+                Ok(_) => eprintln!("Claude returned no usable chapters; using the offline method."),
+                Err(e) => eprintln!("Claude failed ({e}); using the offline method."),
+            }
+        }
+    }
+    let list = found.unwrap_or_else(|| chapters::find_heuristic(&words, info.duration, &settings));
+    if list.is_empty() {
+        return Err("no chapters found (YouTube needs at least 3, each 10 s or longer; try a longer video or a lower --min-chapter)".into());
+    }
+    let text = chapters::youtube_text(&list);
+    match &a.output {
+        Some(p) => std::fs::write(p, format!("{text}\n")).map_err(|e| e.to_string())?,
+        None => println!("{text}"),
+    }
+    eprintln!("{} chapters (times are in the original video; paste into a YouTube description)", list.len());
+    Ok(())
 }
 
 fn run_shorts(a: &Args, paths: &FfmpegPaths) -> Result<(), String> {
@@ -427,6 +480,7 @@ fn run(a: Args) -> Result<(), String> {
             download_model(&id)
         }
         "shorts" => run_shorts(&a, &paths),
+        "chapters" => run_chapters(&a, &paths),
         "fetch" => {
             let link = a.input.clone().ok_or("missing link")?;
             let dest = a.output.clone().unwrap_or_else(|| PathBuf::from("."));

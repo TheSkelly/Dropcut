@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dropcut_core::burn::{self, BurnSettings};
+use dropcut_core::chapters::{self, ChapterSettings};
 use dropcut_core::cleanup::{self, CleanupSettings};
 use dropcut_core::download;
 use dropcut_core::captions::{self, CaptionSettings};
@@ -390,6 +391,74 @@ async fn export(app: AppHandle, state: State<'_, AppState>, req: ExportRequest) 
     .await
 }
 
+// ---------------------------------------------------------------- chapters
+
+#[derive(Deserialize)]
+struct FindChaptersRequest {
+    words: Vec<transcript::Word>,
+    /// The edit as it stands; chapter times are given on this timeline.
+    timeline: Timeline,
+    #[serde(default)]
+    settings: ChapterSettings,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    llm_model: Option<String>,
+}
+
+/// One chapter, with where it is in the edited video and in the original (for seeking).
+#[derive(Serialize)]
+struct PlacedChapter {
+    title: String,
+    output_start: f64,
+    source_start: f64,
+}
+
+#[derive(Serialize)]
+struct FoundChapters {
+    chapters: Vec<PlacedChapter>,
+    used_llm: bool,
+    note: Option<String>,
+}
+
+#[tauri::command]
+async fn find_chapters(req: FindChaptersRequest) -> CmdResult<FoundChapters> {
+    if req.words.is_empty() {
+        return Err("Transcribe the video first; chapters are found from what is said.".into());
+    }
+    blocking(move || {
+        let duration = req.timeline.duration;
+        let mut note = None;
+        let mut found: Option<Vec<chapters::Chapter>> = None;
+        let mut used_llm = false;
+        if let Some(key) = req.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            let model = req.llm_model.as_deref().unwrap_or("claude-sonnet-5-5");
+            match chapters::find_with_llm(&req.words, duration, &req.settings, key, model) {
+                Ok(c) if !c.is_empty() => {
+                    found = Some(c);
+                    used_llm = true;
+                }
+                Ok(_) => note = Some("Claude returned no usable chapters, so the offline method was used.".to_string()),
+                Err(e) => note = Some(format!("Claude couldn't be used ({e}), so the offline method was used.")),
+            }
+        }
+        let source = found.unwrap_or_else(|| chapters::find_heuristic(&req.words, duration, &req.settings));
+        if source.is_empty() {
+            let hint = "No chapters found. YouTube needs at least 3, each 10 seconds or longer, so the video may be too short or too uniform.";
+            note = Some(match note {
+                Some(n) => format!("{n} {hint}"),
+                None => hint.to_string(),
+            });
+        }
+        let placed = chapters::to_output(&source, &req.timeline)
+            .into_iter()
+            .map(|c| PlacedChapter { source_start: chapters::output_to_source(&req.timeline, c.start), output_start: c.start, title: c.title })
+            .collect();
+        Ok(FoundChapters { chapters: placed, used_llm, note })
+    })
+    .await
+}
+
 // ---------------------------------------------------------------- open from a link
 
 /// Download a video from a web link (via the user's yt-dlp) and return the file's path.
@@ -645,6 +714,7 @@ pub fn run() {
             find_bad_takes,
             export,
             fetch_video,
+            find_chapters,
             find_shorts,
             export_short,
             preview_captions,

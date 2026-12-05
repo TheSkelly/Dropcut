@@ -72,17 +72,17 @@ impl ShortCandidate {
 
 /// A run of words ending at sentence punctuation or a long pause.
 #[derive(Debug, Clone)]
-struct Sentence {
-    start: f64,
-    end: f64,
-    first: usize,
-    last: usize, // inclusive word index
-    text: String,
+pub(crate) struct Sentence {
+    pub(crate) start: f64,
+    pub(crate) end: f64,
+    pub(crate) first: usize,
+    pub(crate) last: usize, // inclusive word index
+    pub(crate) text: String,
 }
 
 const GAP_BREAK: f64 = 0.8;
 
-fn sentences(words: &[Word]) -> Vec<Sentence> {
+pub(crate) fn sentences(words: &[Word]) -> Vec<Sentence> {
     let mut out = Vec::new();
     let mut first = 0usize;
     for i in 0..words.len() {
