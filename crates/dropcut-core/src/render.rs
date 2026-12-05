@@ -52,6 +52,16 @@ pub struct RenderSettings {
     pub censor_mode: CensorMode,
 }
 
+/// A cutaway: another clip shown full-frame over the main picture for a few
+/// seconds (stock "B-roll"). `start`/`end` are on the output timeline; the clip
+/// plays from its beginning at `start` and the main audio carries on underneath.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BrollCut {
+    pub path: PathBuf,
+    pub start: f64,
+    pub end: f64,
+}
+
 /// Picture effects applied after cutting, on the output timeline.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -63,6 +73,8 @@ pub struct VideoEffects {
     /// Crop to 9:16 and scale to 1080x1920 (after zoom, before captions, so
     /// caption scripts should be written for a 1080x1920 frame).
     pub vertical: Option<Vertical>,
+    /// Cutaways laid over the picture after framing and before captions.
+    pub broll: Vec<BrollCut>,
     /// A complete ASS script to burn in (see [`crate::burn::to_ass`]).
     pub subtitles: Option<String>,
     /// Folder of font files the subtitles use.
@@ -99,28 +111,73 @@ pub fn build_filter_graph(timeline: &Timeline, info: &MediaInfo, censor_mode: Ce
                 chain.push_str(&z);
             }
         }
+        // Where the picture stands after framing: an open chain (still being built) or a label.
+        enum Tail {
+            Chain(String),
+            Label(String),
+        }
         let split = match (&effects.vertical, info.width, info.height) {
             (Some(v), Some(w), Some(h)) if v.is_split() => Some((v, w, h)),
             _ => None,
         };
-        if let Some((v, w, h)) = split {
-            // Two people: finish the main chain, draw both halves, then caption the stacked picture.
+        let mut tail = if let Some((v, w, h)) = split {
+            // Two people: finish the main chain and draw both halves.
             graph.push(format!("{chain}[vb]"));
             graph.extend(shorts::split_graph(w, h, v, "vb", "vs"));
-            graph.push(if effects.subtitles.is_some() {
-                format!("[vs]subtitles={SUBS_FILE}:fontsdir={FONTS_DIR}[v]")
-            } else {
-                "[vs]null[v]".to_string()
-            });
+            Tail::Label("vs".into())
         } else {
             if let (Some(v), Some(w), Some(h)) = (&effects.vertical, info.width, info.height) {
                 chain.push(',');
                 chain.push_str(&shorts::vertical_filter(w, h, v));
             }
-            if effects.subtitles.is_some() {
-                chain.push_str(&format!(",subtitles={SUBS_FILE}:fontsdir={FONTS_DIR}"));
+            Tail::Chain(chain)
+        };
+
+        if !effects.broll.is_empty() {
+            // Cutaways go over the framed picture, under the captions.
+            let label = match tail {
+                Tail::Chain(c) => {
+                    graph.push(format!("{c}[vm]"));
+                    "vm".to_string()
+                }
+                Tail::Label(l) => l,
+            };
+            let (bw, bh) = if effects.vertical.is_some() {
+                (shorts::OUT_W, shorts::OUT_H)
+            } else {
+                (info.width.unwrap_or(1920) / 2 * 2, info.height.unwrap_or(1080) / 2 * 2)
+            };
+            let fps = info.fps.filter(|f| *f > 1.0 && *f < 241.0).unwrap_or(30.0);
+            let mut cur = label;
+            for (k, cut) in effects.broll.iter().enumerate() {
+                let input = k + 1; // input 0 is the main video
+                graph.push(format!(
+                    "[{input}:v:0]trim=duration={:.3},setpts=PTS-STARTPTS+{:.3}/TB,scale={bw}:{bh}:force_original_aspect_ratio=increase,\
+                     crop={bw}:{bh},setsar=1,fps={fps}[br{k}]",
+                    (cut.end - cut.start).max(0.1),
+                    cut.start
+                ));
+                graph.push(format!(
+                    "[{cur}][br{k}]overlay=eof_action=pass:enable='between(t\\,{:.3}\\,{:.3})'[bo{k}]",
+                    cut.start, cut.end
+                ));
+                cur = format!("bo{k}");
             }
-            graph.push(format!("{chain}[v]"));
+            tail = Tail::Label(cur);
+        }
+
+        match tail {
+            Tail::Chain(mut c) => {
+                if effects.subtitles.is_some() {
+                    c.push_str(&format!(",subtitles={SUBS_FILE}:fontsdir={FONTS_DIR}"));
+                }
+                graph.push(format!("{c}[v]"));
+            }
+            Tail::Label(l) => graph.push(if effects.subtitles.is_some() {
+                format!("[{l}]subtitles={SUBS_FILE}:fontsdir={FONTS_DIR}[v]")
+            } else {
+                format!("[{l}]null[v]")
+            }),
         }
     }
 
@@ -293,8 +350,12 @@ fn run_ffmpeg(
     let mut cmd = paths.command(&paths.ffmpeg);
     cmd.current_dir(&work.0)
         .args(["-nostdin", "-y", "-hide_banner", "-v", "error", "-progress", "pipe:1", "-i"])
-        .arg(&input)
-        .args(["-filter_complex_script", "filter.txt"]);
+        .arg(&input);
+    // Cutaway clips are further inputs (1, 2, ...), in the order the graph refers to them.
+    for cut in &effects.broll {
+        cmd.arg("-i").arg(std::path::absolute(&cut.path)?);
+    }
+    cmd.args(["-filter_complex_script", "filter.txt"]);
     if info.has_video {
         cmd.args(["-map", "[v]"]).args(encoder_args(encoder, settings.quality));
     }
@@ -391,6 +452,7 @@ mod tests {
             zoom: vec![ZoomSegment { start: 1.0, end: 2.0, scale: 1.2 }],
             zoom_focus_y: 0.4,
             vertical: None,
+            broll: Vec::new(),
             subtitles: Some(String::new()),
             fonts_dir: None,
         };
@@ -407,6 +469,7 @@ mod tests {
             zoom: vec![ZoomSegment { start: 1.0, end: 2.0, scale: 1.2 }],
             zoom_focus_y: 0.4,
             vertical: Some(Vertical::default()),
+            broll: Vec::new(),
             subtitles: Some(String::new()),
             fonts_dir: None,
         };
@@ -431,6 +494,52 @@ mod tests {
         // Without captions the stacked picture still ends on [v].
         let fx2 = VideoEffects { vertical: fx.vertical.clone(), ..Default::default() };
         assert!(build_filter_graph(&timeline(), &info(true), CensorMode::Mute, &fx2).contains("[vs]null[v]"));
+    }
+
+    fn cut(k: usize, a: f64, b: f64) -> BrollCut {
+        BrollCut { path: format!("b{k}.mp4").into(), start: a, end: b }
+    }
+
+    #[test]
+    fn broll_overlays_sit_between_framing_and_captions() {
+        let fx = VideoEffects {
+            vertical: Some(Vertical::default()),
+            broll: vec![cut(0, 2.0, 5.0), cut(1, 8.0, 10.5)],
+            subtitles: Some(String::new()),
+            ..Default::default()
+        };
+        let g = build_filter_graph(&timeline(), &info(true), CensorMode::Mute, &fx);
+        let main = g.lines().find(|l| l.starts_with("[0:v:0]")).unwrap();
+        assert!(main.contains("crop=608:1080") && main.ends_with("[vm];"), "framing closes into [vm]: {main}");
+        assert!(g.contains("[1:v:0]trim=duration=3.000,setpts=PTS-STARTPTS+2.000/TB,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920"), "{g}");
+        assert!(g.contains("[vm][br0]overlay=eof_action=pass:enable='between(t\\,2.000\\,5.000)'[bo0];"), "{g}");
+        assert!(g.contains("[bo0][br1]overlay=eof_action=pass:enable='between(t\\,8.000\\,10.500)'[bo1];"), "chained: {g}");
+        assert!(g.contains("[2:v:0]trim=duration=2.500"), "second clip is input 2: {g}");
+        assert!(g.contains("[bo1]subtitles=captions.ass:fontsdir=fonts[v];"), "captions on top of the cutaways: {g}");
+    }
+
+    #[test]
+    fn broll_works_with_split_screen_and_without_captions() {
+        let v = Vertical { track: vec![(0.0, 0.25), (3.0, 0.3)], track2: vec![(0.0, 0.75), (3.0, 0.7)], ..Default::default() };
+        let fx = VideoEffects { vertical: Some(v), broll: vec![cut(0, 1.0, 3.0)], ..Default::default() };
+        let g = build_filter_graph(&timeline(), &info(true), CensorMode::Mute, &fx);
+        assert!(g.contains("[vs][br0]overlay"), "{g}");
+        assert!(g.contains("[bo0]null[v];"), "{g}");
+    }
+
+    #[test]
+    fn without_broll_the_graph_is_unchanged() {
+        let fx = VideoEffects { vertical: Some(Vertical::default()), subtitles: Some(String::new()), ..Default::default() };
+        let g = build_filter_graph(&timeline(), &info(true), CensorMode::Mute, &fx);
+        assert!(!g.contains("overlay") && !g.contains("[vm]"), "{g}");
+        assert!(g.lines().next().unwrap().ends_with("subtitles=captions.ass:fontsdir=fonts[v];"), "{g}");
+    }
+
+    #[test]
+    fn broll_on_a_plain_export_matches_the_source_size() {
+        let fx = VideoEffects { broll: vec![cut(0, 1.0, 3.0)], ..Default::default() };
+        let g = build_filter_graph(&timeline(), &info(true), CensorMode::Mute, &fx);
+        assert!(g.contains("scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080"), "{g}");
     }
 
     #[test]

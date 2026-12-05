@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+#[cfg(feature = "whisper")]
+use dropcut_core::broll;
 use dropcut_core::burn::{self, BurnSettings, CaptionStyle};
 use dropcut_core::chapters::{self, ChapterSettings};
 use dropcut_core::cleanup::{self, CleanupSettings};
@@ -72,6 +74,7 @@ SHORTS OPTIONS (dropcut shorts; <input> may be a web link):
   --prompt <text>          What you want, e.g. 'every time pricing comes up' (Claude, or keyword match offline)
   --words <words.json>     Reuse a transcript from `dropcut transcribe` (skips speech recognition)
   --focus-x <0..1>         Crop position when no face is found (default 0.5 = centre)
+  --broll                  Add stock cutaways (needs a free Pexels key in PEXELS_API_KEY; Claude chooses them if ANTHROPIC_API_KEY is set)
   --keep-takes             Keep false starts, stutters and fillers in shorts (default: cut them)
   --no-title               Don't show the title card at the start of each clip
   --no-split               With two people on screen, don't stack them; follow one
@@ -108,6 +111,7 @@ struct Args {
     bad_takes: bool,
     verbatim: bool,
     keep_takes: bool,
+    broll: bool,
     min_chapter: Option<f64>,
     cams: Vec<PathBuf>,
     mics: Vec<PathBuf>,
@@ -169,6 +173,7 @@ fn parse_args() -> Result<Args, String> {
             "--min-shot" => a.min_shot = Some(num(value(&arg)?, &arg)?),
             "--min-chapter" => a.min_chapter = Some(num(value(&arg)?, &arg)?),
             "--keep-takes" => a.keep_takes = true,
+            "--broll" => a.broll = true,
             "--fonts" => a.fonts = Some(value(&arg)?.into()),
             "--zoom" => {
                 // Optional numeric amount right after the flag.
@@ -497,8 +502,57 @@ fn run_shorts(a: &Args, paths: &FfmpegPaths) -> Result<(), String> {
             // Captions on the seam between the two people, not over a face.
             bs.position = burn::CaptionPosition::Center;
         }
+        #[allow(unused_mut)]
+        let mut credits: Vec<String> = Vec::new();
+        #[allow(unused_mut)]
+        let mut broll_cuts = Vec::new();
+        if a.broll {
+            #[cfg(feature = "whisper")]
+            match std::env::var("PEXELS_API_KEY") {
+                Ok(key) if !key.trim().is_empty() => {
+                    let out_words: Vec<transcript::Word> = captions::output_words(&transcript.words, &timeline, &caption_settings)
+                        .iter()
+                        .map(|w| transcript::Word { text: w.text.clone(), start: w.start, end: w.end, confidence: 1.0 })
+                        .collect();
+                    let bs = broll::BrollSettings::default();
+                    let dur = timeline.output_duration();
+                    let mut moments = Vec::new();
+                    if let Ok(k) = std::env::var("ANTHROPIC_API_KEY") {
+                        if !k.trim().is_empty() {
+                            let model = a.llm_model.as_deref().unwrap_or("claude-sonnet-5-5");
+                            match broll::find_with_llm(&out_words, dur, &bs, k.trim(), model) {
+                                Ok(m) => moments = m,
+                                Err(e) => eprintln!("  Claude couldn't plan B-roll ({e}); using keywords."),
+                            }
+                        }
+                    }
+                    if moments.is_empty() {
+                        moments = broll::plan_heuristic(&out_words, dur, &bs);
+                    }
+                    let cache = std::env::temp_dir().join("dropcut-broll");
+                    eprintln!("  clip {}/{}: finding B-roll for {} moments ...", i + 1, picks.len(), moments.len());
+                    for m in &moments {
+                        eprintln!("    {:>5.1}s to {:>5.1}s  {}", m.start, m.end, m.query);
+                    }
+                    // PEXELS_API_BASE lets tests (or a self-hosted proxy) stand in for the real service.
+                    let base = std::env::var("PEXELS_API_BASE").unwrap_or_else(|_| broll::PEXELS_API.to_string());
+                    let g = broll::gather(&base, key.trim(), &moments, &cache, true, |_| {});
+                    for n in &g.notes {
+                        eprintln!("  B-roll skipped: {n}");
+                    }
+                    eprintln!("  {} cutaways added", g.cuts.len());
+                    broll_cuts = g.cuts;
+                    credits = g.credits;
+                }
+                _ => eprintln!("  --broll needs a free Pexels API key in the PEXELS_API_KEY environment variable; skipping B-roll."),
+            }
+            #[cfg(not(feature = "whisper"))]
+            eprintln!("  this build has no network support for B-roll; rebuild with --features whisper");
+        }
+
         let effects = VideoEffects {
             zoom_focus_y: 0.4,
+            broll: broll_cuts,
             vertical: Some(vertical),
             subtitles: Some(burn::to_ass_with_title(&cues, &bs, shorts::OUT_W, shorts::OUT_H, card.as_ref())),
             fonts_dir: fonts.clone(),
@@ -510,7 +564,7 @@ fn run_shorts(a: &Args, paths: &FfmpegPaths) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         eprintln!("\nWrote {} ({:.1}s)", outcome.output.display(), outcome.duration);
         let file_name = outcome.output.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let entry = dropcut_core::publish::entry_for(&file_name, c, &transcript.words, outcome.duration);
+        let entry = dropcut_core::publish::entry_with_credits(&file_name, c, &transcript.words, outcome.duration, credits);
         if let Err(e) = dropcut_core::publish::record(&out_dir, &stem, entry) {
             eprintln!("  could not update {}: {e}", dropcut_core::publish::MANIFEST_FILE);
         }

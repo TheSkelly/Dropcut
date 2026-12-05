@@ -24,6 +24,15 @@ conversation (side by side in one wide shot), and one that is not a talking head
    - With two people, did it stack them? Are both fully in frame?
    - Is the title card readable and not covering a face? Are captions in sync?
 
+## Also check (new)
+
+- **Bad takes:** turn on *Keep ums and false starts*, transcribe with `large-v3-turbo`, and see what is
+  marked in teal. Are they real false starts? Do the cuts sound natural (no clipped words)?
+- **Chapters:** do the boundaries match where the topic really changes? Are the titles usable?
+- **Podcast mode** (needs your own multi-camera recording): does it switch to the right speaker,
+  and are the files in sync?
+- **B-roll** (needs a free Pexels key): is the footage relevant? Does it cover a face or the hook?
+
 ## What to tell me
 
 For each video: how many of the 5 picks you would post, and anything that looked

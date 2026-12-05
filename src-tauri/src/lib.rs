@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dropcut_core::burn::{self, BurnSettings};
+use dropcut_core::broll::{self, BrollSettings};
 use dropcut_core::chapters::{self, ChapterSettings};
 use dropcut_core::cleanup::{self, CleanupSettings};
 use dropcut_core::download;
@@ -641,6 +642,14 @@ struct ExportShortRequest {
     /// Cut false starts, stutters and fillers inside the short.
     #[serde(default = "yes")]
     clean_takes: bool,
+    /// Add stock cutaways from Pexels (needs `pexels_key`).
+    #[serde(default)]
+    broll: bool,
+    #[serde(default)]
+    pexels_key: Option<String>,
+    /// Anthropic key: lets Claude choose where B-roll goes and what to search for.
+    #[serde(default)]
+    api_key: Option<String>,
 }
 
 fn yes() -> bool {
@@ -663,6 +672,7 @@ async fn export_short(app: AppHandle, state: State<'_, AppState>, req: ExportSho
     }
     let cancel = reset_cancel(&state);
     let fonts_dir = app.path().resource_dir().ok().map(|d| d.join("fonts"));
+    let broll_dir = app.path().app_data_dir().map_err(err)?.join("broll");
     let a = app.clone();
     blocking(move || {
         let paths = ffmpeg_paths();
@@ -703,7 +713,43 @@ async fn export_short(app: AppHandle, state: State<'_, AppState>, req: ExportSho
         }
 
         let cues = captions::build_cues(&req.words, &timeline, &shorts::caption_settings());
-        let mut effects = VideoEffects { zoom_focus_y: 0.4, vertical: Some(vertical), ..Default::default() };
+        // Stock cutaways (optional). Failures here never stop the export; they become a note.
+        let mut credits: Vec<String> = Vec::new();
+        let mut broll_cuts = Vec::new();
+        if req.broll {
+            match req.pexels_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+                None => note = Some("B-roll needs a free Pexels API key, so none was added.".to_string()),
+                Some(key) => {
+                    emit(&a, "export", None, "Finding B-roll");
+                    let out_words: Vec<transcript::Word> = captions::output_words(&req.words, &timeline, &shorts::caption_settings())
+                        .iter()
+                        .map(|w| transcript::Word { text: w.text.clone(), start: w.start, end: w.end, confidence: 1.0 })
+                        .collect();
+                    let bs = BrollSettings::default();
+                    let dur = timeline.output_duration();
+                    let mut moments = Vec::new();
+                    if let Some(k) = req.api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+                        if let Ok(m) = broll::find_with_llm(&out_words, dur, &bs, k, "claude-sonnet-5-5") {
+                            moments = m;
+                        }
+                    }
+                    if moments.is_empty() {
+                        moments = broll::plan_heuristic(&out_words, dur, &bs);
+                    }
+                    let portrait = info.width.unwrap_or(0) > 0; // shorts are always vertical
+                    let g = broll::gather(broll::PEXELS_API, key, &moments, &broll_dir, portrait, |p| {
+                        emit(&a, "export", Some(p), format!("Finding B-roll {:.0}%", p * 100.0))
+                    });
+                    if let Some(first) = g.notes.first() {
+                        note = Some(format!("Some B-roll was skipped ({first})."));
+                    }
+                    broll_cuts = g.cuts;
+                    credits = g.credits;
+                }
+            }
+        }
+
+        let mut effects = VideoEffects { zoom_focus_y: 0.4, vertical: Some(vertical), broll: broll_cuts, ..Default::default() };
         if req.burn.enabled {
             let mut burn_settings = req.burn.clone();
             if split_layout {
@@ -730,7 +776,7 @@ async fn export_short(app: AppHandle, state: State<'_, AppState>, req: ExportSho
         if let Some(dir) = outcome.output.parent() {
             let file = outcome.output.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let src_name = source.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            let entry = dropcut_core::publish::entry_for(&file, &req.pick, &req.words, outcome.duration);
+            let entry = dropcut_core::publish::entry_with_credits(&file, &req.pick, &req.words, outcome.duration, credits);
             if let Err(e) = dropcut_core::publish::record(dir, &src_name, entry) {
                 note.get_or_insert_with(|| format!("Couldn't update {} ({e}).", dropcut_core::publish::MANIFEST_FILE));
             }

@@ -62,13 +62,35 @@ once in Terminal: `xattr -cr /Applications/DropCut.app`.
    - **Command line:** `dropcut shorts input.mp4 -o shorts/ --count 5` (input may be
      a link). Options: `--prompt`, `--no-follow`, `--no-split`, `--no-title`,
      `--list` to preview picks. Set `ANTHROPIC_API_KEY` to use Claude.
+   - **B-roll.** Tick *Add stock B-roll cutaways* and paste a free Pexels API key
+     (pexels.com/api). DropCut picks 2 to 3 moments per short, searches Pexels for
+     matching footage and lays it over the picture for 2 to 4 seconds; the captions
+     and the original audio carry on. With a Claude key, Claude chooses the moments
+     and search words; otherwise keywords are used (rougher). Pexels asks that
+     creators are credited: the credit lines are saved in `dropcut-publish.json`,
+     so paste them into your post.
    **Scheduling with Metricool.** Every exported short is also recorded in
    `dropcut-publish.json` in the same folder: a ready caption (the opening line
    plus hashtags taken from what was said), the length, and where it came from.
    Export into a folder that syncs with Google Drive or Dropbox, link that
    account in Metricool (Metricool imports media from there), then schedule the
    clips from the manifest in Metricool, or ask Claude to do it for you.
-9. **Export.** You get an MP4 plus a matching `.srt` caption file (upload it to
+9. **Bad takes.** Turn on *Cut false starts, stutters and fillers* and DropCut removes
+   a phrase the speaker started and restarted, "I I think", and "um/uh". Cuts land
+   in real pauses. They show in teal on the waveform; click one to keep it. For this to
+   work the transcript must contain them: Whisper normally tidies them away, so keep
+   *Keep ums and false starts* ticked when you transcribe. The best results come from
+   the larger models (`large-v3-turbo`); small models often drop restarts entirely.
+10. **Chapters.** The Chapters panel splits the video into topics and gives a
+    timestamp list for a YouTube description (starts at 0:00, at least 3 chapters).
+    Times follow your edit. A Claude key writes better titles than the offline method.
+11. **Podcast mode.** If you recorded one camera and microphone per speaker, choose
+    *Podcast with a camera and microphone per speaker* on the start screen. DropCut
+    listens to each mic and switches to whoever is talking (a wide shot for
+    sustained crosstalk, if you add one), then opens the result like any video, ready
+    to cut, caption or turn into shorts. The recordings must start at the same moment.
+    Command line: `dropcut podcast --cam A.mp4 --cam B.mp4 -o out.mp4`.
+12. **Export.** You get an MP4 plus a matching `.srt` caption file (upload it to
    YouTube/TikTok, or drop it on your Premiere/Resolve timeline). Export uses
    the NVIDIA or Apple hardware encoder when available.
 
@@ -81,15 +103,16 @@ Your settings are remembered between sessions.
 | 1 | Silence removal, transcription + editable captions, profanity filter, installers | **Done** |
 | 2 | Animated burned-in captions (4 styles), auto zoom / punch-ins | **Done** |
 | 3 | Viral short finder: prompt-based picking, face-following reframe, two-person split-screen, title cards, link input | **Done** |
-| 3b | Bad-take (repeat) removal, chapters, B-roll from Pexels | Planned |
-| 4 | Podcast mode: multi-track speaker detection and automatic camera switching | Planned |
-| + | Premiere / Resolve XML export so edits stay editable | Planned |
+| 3b | Bad-take removal, chapters, podcast camera switching, B-roll from Pexels | **Done** (see docs/try-it.md for what still needs real-footage testing) |
+| 4 | Premiere / Final Cut / Resolve: timeline export first (FCPXML, xmeml, OTIO), then in-editor panels | Designed: see docs/addons.md |
+| + | Podcast mode extras: automatic sync of separately recorded files, camera angle variety | Planned |
 
 ## Project layout
 
 ```
 crates/dropcut-core   The engine: ffmpeg, silence detection, timeline, Whisper,
-                      profanity, captions, shorts finder, rendering. Unit tested.
+                      profanity, bad takes, chapters, podcast switching, B-roll,
+                      captions, shorts finder, rendering. Unit tested.
 crates/dropcut-cli    `dropcut` command-line tool (same engine, handy for batches)
 src-tauri             Desktop app backend (Tauri commands wrapping the engine)
 src                   React interface

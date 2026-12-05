@@ -31,6 +31,9 @@ pub struct ManifestClip {
     /// Where the clip came from in the source video.
     pub source_start: f64,
     pub source_end: f64,
+    /// Credit lines for stock footage used in the clip (Pexels asks for these); add them to the post.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -72,6 +75,11 @@ pub fn hashtags(words: &[Word], n: usize) -> Vec<String> {
 
 /// Entry for a clip cut from `pick`, using the words spoken inside it.
 pub fn entry_for(file: &str, pick: &ShortCandidate, words: &[Word], duration: f64) -> ManifestClip {
+    entry_with_credits(file, pick, words, duration, Vec::new())
+}
+
+/// Like [`entry_for`], recording credits for stock footage used in the clip.
+pub fn entry_with_credits(file: &str, pick: &ShortCandidate, words: &[Word], duration: f64, credits: Vec<String>) -> ManifestClip {
     let inside: Vec<Word> = words.iter().filter(|w| w.end > pick.start && w.start < pick.end).cloned().collect();
     let tags = hashtags(&inside, 4);
     let lead = if pick.hook.trim().is_empty() { pick.title.trim() } else { pick.hook.trim() };
@@ -86,6 +94,7 @@ pub fn entry_for(file: &str, pick: &ShortCandidate, words: &[Word], duration: f6
         score: pick.score,
         source_start: pick.start,
         source_end: pick.end,
+        credits,
     }
 }
 
@@ -165,6 +174,18 @@ mod tests {
         assert_eq!(e.hashtags, vec!["#kayaking"]);
         assert_eq!(e.caption, "Why does everyone quit?\n\n#kayaking");
         assert_eq!((e.file.as_str(), e.duration, e.score), ("a.mp4", 29.5, 90));
+    }
+
+    #[test]
+    fn credits_are_recorded_only_when_there_are_some() {
+        let with = entry_with_credits("a.mp4", &pick(), &[], 20.0, vec!["Video by Ana on Pexels (https://x)".into()]);
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(json.contains("\"credits\":[\"Video by Ana on Pexels"), "{json}");
+        let without = serde_json::to_string(&entry_for("a.mp4", &pick(), &[], 20.0)).unwrap();
+        assert!(!without.contains("credits"), "{without}");
+        // Old manifests without the field still load.
+        let old: ManifestClip = serde_json::from_str(&without).unwrap();
+        assert!(old.credits.is_empty());
     }
 
     #[test]

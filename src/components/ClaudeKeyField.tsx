@@ -2,14 +2,14 @@ import { useEffect, useState } from "react";
 
 const KEY_STORAGE = "dropcut.anthropicKey";
 
-/** The optional Anthropic API key, shared by every panel that can use Claude. */
-export function useClaudeKey() {
+/** An API key the user may choose to remember on this computer. */
+export function useStoredKey(storageKey: string) {
   const [apiKey, setApiKey] = useState("");
   const [remember, setRemember] = useState(false);
 
   useEffect(() => {
     try {
-      const k = localStorage.getItem(KEY_STORAGE);
+      const k = localStorage.getItem(storageKey);
       if (k) {
         setApiKey(k);
         setRemember(true);
@@ -21,17 +21,23 @@ export function useClaudeKey() {
 
   useEffect(() => {
     try {
-      if (remember && apiKey.trim()) localStorage.setItem(KEY_STORAGE, apiKey.trim());
-      else localStorage.removeItem(KEY_STORAGE);
+      if (remember && apiKey.trim()) localStorage.setItem(storageKey, apiKey.trim());
+      else localStorage.removeItem(storageKey);
     } catch {
       /* storage unavailable */
     }
-  }, [apiKey, remember]);
+  }, [apiKey, remember, storageKey]);
 
   return { apiKey, setApiKey, remember, setRemember };
 }
 
-export type ClaudeKey = ReturnType<typeof useClaudeKey>;
+/** The optional Anthropic API key, shared by every panel that can use Claude. */
+export const useClaudeKey = () => useStoredKey(KEY_STORAGE);
+
+/** The user's free Pexels API key, for B-roll. */
+export const usePexelsKey = () => useStoredKey("dropcut.pexelsKey");
+
+export type ClaudeKey = ReturnType<typeof useStoredKey>;
 
 export function ClaudeKeyField({ claude, what }: { claude: ClaudeKey; what: string }) {
   return (

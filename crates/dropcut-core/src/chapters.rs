@@ -131,7 +131,7 @@ pub fn output_to_source(timeline: &Timeline, t: f64) -> f64 {
 
 // ------------------------------------------------------------------ heuristic
 
-const STOP: &[&str] = &[
+pub(crate) const STOP: &[&str] = &[
     "the", "and", "that", "this", "with", "have", "from", "they", "them", "then", "than", "there", "their", "what", "when",
     "where", "which", "while", "would", "could", "should", "about", "because", "just", "like", "really", "very", "also",
     "into", "your", "you", "our", "are", "was", "were", "been", "will", "can", "not", "but", "for", "its", "it's", "is",

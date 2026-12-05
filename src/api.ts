@@ -102,6 +102,9 @@ export const api = {
     split_screen: boolean;
     cuts: Span[];
     clean_takes: boolean;
+    broll: boolean;
+    pexels_key: string | null;
+    api_key: string | null;
   }) => invoke<Exported>("export_short", { req }),
   previewZoom: (timeline: Timeline, words: Word[], captions: CaptionSettings, zoom: ZoomSettings) =>
     invoke<ZoomSegment[]>("preview_zoom", { timeline, words, captions, zoom }),

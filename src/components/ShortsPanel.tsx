@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, fileName, joinPath, pickFolder } from "../api";
 import { formatTime } from "../timeline";
-import { ClaudeKeyField, type ClaudeKey } from "./ClaudeKeyField";
+import { ClaudeKeyField, usePexelsKey, type ClaudeKey } from "./ClaudeKeyField";
 import type { MediaInfo, Progress, Settings, ShortCandidate, Span, Word } from "../types";
 
 type Run = <T>(task: Progress["task"], message: string, fn: () => Promise<T>) => Promise<T | undefined>;
@@ -33,6 +33,8 @@ export function ShortsPanel({ info, words, settings, userCuts, claude, busy, run
   const [titleCard, setTitleCard] = useState(true);
   const [split, setSplit] = useState(true);
   const [cleanTakes, setCleanTakes] = useState(true);
+  const [broll, setBroll] = useState(false);
+  const pexels = usePexelsKey();
   const [tighten, setTighten] = useState(true);
   const [picks, setPicks] = useState<ShortCandidate[]>([]);
   const [chosen, setChosen] = useState<Set<number>>(new Set());
@@ -90,6 +92,9 @@ export function ShortsPanel({ info, words, settings, userCuts, claude, busy, run
           split_screen: split,
           cuts: userCuts,
           clean_takes: cleanTakes,
+          broll,
+          pexels_key: pexels.apiKey.trim() || null,
+          api_key: claude.apiKey.trim() || null,
         }),
       );
       if (!r) return; // cancelled or failed; the error banner explains
@@ -170,6 +175,33 @@ export function ShortsPanel({ info, words, settings, userCuts, claude, busy, run
             <input type="checkbox" checked={tighten} onChange={(e) => setTighten(e.target.checked)} />
             Remove pauses inside each clip
           </label>
+          <label className="check">
+            <input type="checkbox" checked={broll} onChange={(e) => setBroll(e.target.checked)} />
+            Add stock B-roll cutaways (Pexels)
+          </label>
+          {broll && (
+            <>
+              <label className="row stacked">
+                <span>Pexels API key</span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={pexels.apiKey}
+                  placeholder="Free at pexels.com/api"
+                  onChange={(e) => pexels.setApiKey(e.target.value)}
+                />
+                <small className="muted">
+                  Picks 2 to 3 moments per short and searches Pexels for matching footage. With a Claude key above, Claude
+                  chooses the moments and search words; otherwise keywords are used. Creator credits are saved in the
+                  manifest: add them to your post.
+                </small>
+              </label>
+              <label className="check">
+                <input type="checkbox" checked={pexels.remember} onChange={(e) => pexels.setRemember(e.target.checked)} />
+                Remember the Pexels key on this computer (stored unencrypted)
+              </label>
+            </>
+          )}
           <ClaudeKeyField claude={claude} what="to choose the best moments" />
           <button className="primary wide" disabled={busy} onClick={find}>
             {picks.length ? "Find again" : "Find the best moments"}
