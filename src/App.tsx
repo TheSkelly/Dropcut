@@ -16,6 +16,7 @@ import {
 import {
   defaultSettings,
   type AppInfo,
+  type GamingModeState,
   type Cue,
   type MediaInfo,
   type Progress,
@@ -82,6 +83,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [exported, setExported] = useState<Exported | null>(null);
   const [previewEdits, setPreviewEdits] = useState(true);
+  const [gaming, setGaming] = useState<GamingModeState | null>(null);
   const [currentTime, setCurrentTime] = useState(0);
   const [dragOver, setDragOver] = useState(false);
   const player = useRef<PlayerHandle>(null);
@@ -101,6 +103,15 @@ export default function App() {
       /* storage unavailable: settings just won't persist */
     }
   }, [settings]);
+
+  // Apply Gaming mode at startup and whenever it's toggled.
+  useEffect(() => {
+    if (!inTauri) return;
+    api
+      .setGamingMode(settings.gamingMode)
+      .then(setGaming)
+      .catch((e) => setError(String(e)));
+  }, [settings.gamingMode]);
 
   const refreshInfo = useCallback(() => {
     if (inTauri) api.appInfo().then(setAppInfo).catch((e) => setError(String(e)));
@@ -201,10 +212,11 @@ export default function App() {
       api.transcribe({
         model: settings.model,
         language: settings.language === "auto" ? null : settings.language,
-        use_gpu: settings.useGpu,
+        use_gpu: settings.useGpu && !settings.gamingMode,
         silence: settings.silence,
         profanity: settings.profanity,
         timeline,
+        gaming: settings.gamingMode,
       }),
     );
     if (r) {
@@ -269,7 +281,7 @@ export default function App() {
         output,
         timeline,
         words,
-        render: { ...settings.render, censor_mode: settings.profanity.mode },
+        render: { ...settings.render, censor_mode: settings.profanity.mode, gaming: settings.gamingMode },
         captions: settings.captions,
         write_srt: settings.writeSrt,
         burn: settings.burn,
@@ -334,6 +346,20 @@ export default function App() {
           </div>
         )}
         <div className="spacer" />
+        <button
+          className={`gaming-toggle ${settings.gamingMode ? "on" : ""}`}
+          role="switch"
+          aria-checked={settings.gamingMode}
+          onClick={() => update("gamingMode", !settings.gamingMode)}
+          title={
+            settings.gamingMode
+              ? `On: DropCut runs at low priority on ${gaming?.threads ?? 2} CPU threads and leaves your graphics card to your game. Transcribing and exporting take longer.`
+              : "Turn on while gaming: DropCut runs at low priority, uses fewer CPU cores and transcribes on the CPU so your game keeps its FPS."
+          }
+        >
+          <span className="dot" aria-hidden />
+          Gaming mode
+        </button>
         {info && (
           <label className="check">
             <input type="checkbox" checked={previewEdits} onChange={(e) => setPreviewEdits(e.target.checked)} />
@@ -351,6 +377,11 @@ export default function App() {
           <button className="ghost" onClick={() => setError(null)}>
             Dismiss
           </button>
+        </div>
+      )}
+      {gaming?.restart_to_restore && (
+        <div className="banner">
+          <span>Gaming mode is off. Restart DropCut to get full speed back (macOS only lets apps lower their priority, not raise it).</span>
         </div>
       )}
       {appInfo && !appInfo.ffmpeg_ok && (
@@ -539,9 +570,20 @@ export default function App() {
                 </select>
               </label>
               <label className="check">
-                <input type="checkbox" checked={settings.useGpu} onChange={(e) => update("useGpu", e.target.checked)} />
+                <input
+                  type="checkbox"
+                  checked={settings.useGpu && !settings.gamingMode}
+                  disabled={settings.gamingMode}
+                  onChange={(e) => update("useGpu", e.target.checked)}
+                />
                 Use GPU ({appInfo?.gpu_backend ?? "…"})
               </label>
+              {settings.gamingMode && (
+                <p className="muted small">
+                  Gaming mode is on: transcribing runs on {gaming?.threads ?? 2} CPU threads so your game keeps the graphics
+                  card. Expect it to take several times longer.
+                </p>
+              )}
               <button className="primary wide" disabled={!!busy} onClick={transcribe}>
                 {transcript ? "Transcribe again" : selectedModel && !selectedModel.downloaded ? "Download model & transcribe" : "Transcribe"}
               </button>

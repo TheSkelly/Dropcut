@@ -13,12 +13,14 @@
 //! * [`zoom`]: automatic punch-in zooms
 //! * [`render`]: turning a timeline into a finished video with ffmpeg
 //! * [`models`]: the Whisper model catalogue and downloads
+//! * [`priority`]: Gaming mode (low priority, capped threads)
 
 pub mod burn;
 pub mod captions;
 pub mod error;
 pub mod media;
 pub mod models;
+pub mod priority;
 pub mod profanity;
 pub mod render;
 pub mod silence;

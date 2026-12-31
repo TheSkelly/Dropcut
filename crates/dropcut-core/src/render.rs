@@ -49,6 +49,8 @@ pub struct RenderSettings {
     pub encoder: VideoEncoder,
     pub quality: Quality,
     pub censor_mode: CensorMode,
+    /// Gaming mode: run ffmpeg at low priority on a few CPU threads.
+    pub gaming: bool,
 }
 
 /// Picture effects applied after cutting, on the output timeline.
@@ -268,15 +270,23 @@ fn run_ffmpeg(
     let output = output.as_path();
 
     let mut cmd = paths.command(&paths.ffmpeg);
-    cmd.current_dir(&work.0)
-        .args(["-nostdin", "-y", "-hide_banner", "-v", "error", "-progress", "pipe:1", "-i"])
-        .arg(&input)
-        .args(["-filter_complex_script", "filter.txt"]);
+    cmd.current_dir(&work.0).args(["-nostdin", "-y", "-hide_banner", "-v", "error", "-progress", "pipe:1"]);
+    let threads = settings.gaming.then(crate::priority::gaming_threads);
+    if let Some(n) = threads {
+        crate::priority::lower_child_priority(&mut cmd);
+        cmd.args(["-filter_complex_threads", &n.to_string()]);
+        // Input option: caps the decoder's thread pool too.
+        cmd.args(["-threads", &n.to_string()]);
+    }
+    cmd.arg("-i").arg(&input).args(["-filter_complex_script", "filter.txt"]);
     if info.has_video {
         cmd.args(["-map", "[v]"]).args(encoder_args(encoder, settings.quality));
     }
     if info.has_audio {
         cmd.args(["-map", "[a]", "-c:a", "aac", "-b:a", "192k"]);
+    }
+    if let Some(n) = threads {
+        cmd.args(["-threads", &n.to_string()]);
     }
     if output.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4") || e.eq_ignore_ascii_case("mov")) {
         cmd.args(["-movflags", "+faststart"]);

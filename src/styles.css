@@ -814,3 +814,48 @@ input[type="color"] {
   border-radius: 6px;
   background: var(--surface-2);
 }
+
+/* ---------------------------------------------------------------- gaming mode */
+
+.gaming-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 99px;
+  padding: 6px 14px 6px 10px;
+}
+.gaming-toggle .dot {
+  width: 26px;
+  height: 14px;
+  border-radius: 99px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  position: relative;
+  transition: background 0.15s;
+}
+.gaming-toggle .dot::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  left: 1px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.15s, background 0.15s;
+}
+.gaming-toggle.on {
+  border-color: #7c5cff;
+  color: #7c5cff;
+}
+.gaming-toggle.on .dot {
+  background: color-mix(in srgb, #7c5cff 30%, transparent);
+  border-color: #7c5cff;
+}
+.gaming-toggle.on .dot::after {
+  transform: translateX(12px);
+  background: #7c5cff;
+}
+.banner:not(.error):not(.ok) {
+  background: color-mix(in srgb, #7c5cff 12%, var(--surface));
+}

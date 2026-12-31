@@ -6,6 +6,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import type {
   AppInfo,
   BurnSettings,
+  GamingModeState,
   ZoomSegment,
   ZoomSettings,
   CaptionSettings,
@@ -40,6 +41,7 @@ export interface Exported {
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
   cancel: () => invoke<void>("cancel"),
+  setGamingMode: (enabled: boolean) => invoke<GamingModeState>("set_gaming_mode", { enabled }),
   openMedia: (path: string, silence: SilenceSettings) => invoke<Opened>("open_media", { path, silence }),
   detectSilences: (timeline: Timeline, silence: SilenceSettings) =>
     invoke<{ threshold_db: number; timeline: Timeline }>("detect_silences", { timeline, silence }),
@@ -51,6 +53,7 @@ export const api = {
     silence: SilenceSettings;
     profanity: ProfanitySettings;
     timeline: Timeline;
+    gaming: boolean;
   }) => invoke<{ transcript: Transcript; timeline: Timeline }>("transcribe", { req }),
   findProfanity: (timeline: Timeline, words: Word[], profanity: ProfanitySettings) =>
     invoke<Timeline>("find_profanity", { timeline, words, profanity }),

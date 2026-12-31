@@ -42,6 +42,8 @@ OPTIONS:
                            clean | highlight | pop | karaoke
   --fonts <dir>            Caption font folder (default: next to dropcut)
   --zoom [amount]          Automatic punch-in zooms (default 1.15)
+  --gaming                 Gaming mode: low priority, few CPU threads,
+                           speech recognition on the CPU
 ";
 
 #[derive(Default)]
@@ -61,6 +63,7 @@ struct Args {
     burn: Option<CaptionStyle>,
     fonts: Option<PathBuf>,
     zoom: Option<f64>,
+    gaming: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -97,6 +100,7 @@ fn parse_args() -> Result<Args, String> {
                 })
             }
             "--fonts" => a.fonts = Some(value(&arg)?.into()),
+            "--gaming" => a.gaming = true,
             "--zoom" => {
                 // Optional numeric amount right after the flag.
                 let next = raw.peek().cloned();
@@ -178,7 +182,11 @@ fn download_model(_id: &str) -> Result<(), String> {
 
 fn transcribe_file(samples: &[f32], a: &Args) -> Result<Transcript, String> {
     let model = resolve_model(a.model.as_deref())?;
-    let opts = TranscribeOptions { language: a.language.clone(), use_gpu: !a.cpu, ..Default::default() };
+    let mut opts = TranscribeOptions { language: a.language.clone(), use_gpu: !a.cpu, ..Default::default() };
+    if a.gaming {
+        opts.use_gpu = false;
+        opts.threads = dropcut_core::priority::gaming_threads();
+    }
     eprintln!("Transcribing with {} ...", model.display());
     let t = transcript::transcribe(&model, samples, &opts, |p| eprint!("\r  {p}%"), None).map_err(|e| e.to_string())?;
     eprintln!("\r  done, {} words ({})", t.words.len(), t.language.as_deref().unwrap_or("?"));
@@ -186,6 +194,10 @@ fn transcribe_file(samples: &[f32], a: &Args) -> Result<Transcript, String> {
 }
 
 fn run(a: Args) -> Result<(), String> {
+    if a.gaming {
+        dropcut_core::priority::set_process_low_priority(true);
+        eprintln!("Gaming mode: low priority, {} CPU threads, CPU speech recognition", dropcut_core::priority::gaming_threads());
+    }
     let paths = FfmpegPaths::from_dir_or_path(std::env::current_exe().ok().as_deref().and_then(Path::parent));
     match a.command.as_str() {
         "models" => {
@@ -257,7 +269,7 @@ fn run(a: Args) -> Result<(), String> {
             }
 
             let output = a.output.clone().ok_or("missing -o <output>")?;
-            let settings = RenderSettings { encoder: a.encoder, censor_mode: a.profanity.mode, ..Default::default() };
+            let settings = RenderSettings { encoder: a.encoder, censor_mode: a.profanity.mode, gaming: a.gaming, ..Default::default() };
             let caption_settings = CaptionSettings::default();
             let out_words = transcript.as_ref().map(|t| captions::output_words(&t.words, &timeline, &caption_settings)).unwrap_or_default();
             let mut effects = VideoEffects { zoom_focus_y: 0.4, ..Default::default() };

@@ -122,6 +122,28 @@ fn app_info(app: AppHandle) -> CmdResult<AppInfo> {
     })
 }
 
+#[derive(Serialize)]
+struct GamingMode {
+    enabled: bool,
+    /// Whether the OS accepted the priority change.
+    priority_applied: bool,
+    /// CPU threads heavy work is limited to while enabled.
+    threads: usize,
+    /// Turning it off on macOS only fully applies after a restart.
+    restart_to_restore: bool,
+}
+
+#[tauri::command]
+fn set_gaming_mode(enabled: bool) -> GamingMode {
+    let priority_applied = dropcut_core::priority::set_process_low_priority(enabled);
+    GamingMode {
+        enabled,
+        priority_applied,
+        threads: dropcut_core::priority::gaming_threads(),
+        restart_to_restore: !enabled && !priority_applied && !cfg!(windows),
+    }
+}
+
 #[tauri::command]
 fn cancel(state: State<'_, AppState>) {
     state.cancel.store(true, Ordering::Relaxed);
@@ -228,6 +250,8 @@ struct TranscribeRequest {
     silence: SilenceSettings,
     profanity: ProfanitySettings,
     timeline: Timeline,
+    #[serde(default)]
+    gaming: bool,
 }
 
 #[derive(Serialize)]
@@ -249,11 +273,16 @@ async fn transcribe(app: AppHandle, state: State<'_, AppState>, req: TranscribeR
     };
     let cancel = reset_cancel(&state);
     let a = app.clone();
-    let opts = TranscribeOptions {
+    let mut opts = TranscribeOptions {
         language: req.language.filter(|l| !l.is_empty() && l != "auto"),
         use_gpu: req.use_gpu,
         ..Default::default()
     };
+    if req.gaming {
+        // Leave the graphics card and most CPU cores to the game.
+        opts.use_gpu = false;
+        opts.threads = dropcut_core::priority::gaming_threads();
+    }
     emit(&app, "transcribe", Some(0.0), "Loading speech model");
 
     let mut transcript = blocking(move || {
@@ -391,6 +420,7 @@ pub fn run() {
         .manage(AppState::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
+            set_gaming_mode,
             cancel,
             open_media,
             detect_silences,

@@ -45,6 +45,14 @@ once in Terminal: `xattr -cr /Applications/DropCut.app`.
    YouTube/TikTok, or drop it on your Premiere/Resolve timeline). Export uses
    the NVIDIA or Apple hardware encoder when available.
 
+**Gaming mode** (switch in the top bar): use it while a game is running.
+DropCut drops to low priority so the game always gets the CPU first, limits
+transcribing and exporting to a quarter of your CPU cores (at least 2), and
+transcribes on the CPU so the graphics card stays with the game. Exports
+still use the GPU's separate video-encoder chip, which barely affects games.
+Everything takes longer while it's on. (On a Mac, switching it off fully
+applies after restarting DropCut.)
+
 Your settings are remembered between sessions.
 
 ## Roadmap

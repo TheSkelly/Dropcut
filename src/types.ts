@@ -102,6 +102,7 @@ export interface RenderSettings {
   encoder: VideoEncoder;
   quality: Quality;
   censor_mode: CensorMode;
+  gaming?: boolean;
 }
 
 export interface CueWord {
@@ -134,6 +135,13 @@ export interface AppInfo {
   default_model: string;
 }
 
+export interface GamingModeState {
+  enabled: boolean;
+  priority_applied: boolean;
+  threads: number;
+  restart_to_restore: boolean;
+}
+
 export interface Progress {
   task: "open" | "download" | "transcribe" | "export";
   value: number | null;
@@ -151,6 +159,7 @@ export interface Settings {
   language: string;
   useGpu: boolean;
   writeSrt: boolean;
+  gamingMode: boolean;
 }
 
 export const defaultSettings: Settings = {
@@ -164,4 +173,5 @@ export const defaultSettings: Settings = {
   language: "auto",
   useGpu: true,
   writeSrt: true,
+  gamingMode: false,
 };
