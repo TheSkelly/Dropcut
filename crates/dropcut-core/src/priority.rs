@@ -104,8 +104,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn child_runs_at_lower_priority() {
+        // `ps` reports the nice level the same way on Linux and macOS
+        // (bare `nice` prints it on Linux but errors on macOS).
         let mut cmd = Command::new("sh");
-        cmd.args(["-c", "nice"]);
+        cmd.args(["-c", "ps -o nice= -p $$"]);
         lower_child_priority(&mut cmd);
         let out = cmd.output().expect("run sh");
         let nice: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
